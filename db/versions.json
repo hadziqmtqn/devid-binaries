@@ -14,7 +14,8 @@
         "sha256": "5dfbb764f731df40ef9e4f5d69aed32bdac8ba1af20bd96b7d40a942d83d4ed2"
       },
       "windows-x86_64": {
-        "version": "8.4.13"
+        "version": "8.4.13",
+        "sha256": "e9cd98b1d23f122987b1afca26ad942efec5891481103d48ae3cde237fa3ea54"
       }
     },
     "9.7": {
@@ -31,7 +32,8 @@
         "sha256": "1b022d85e2901e85d6f4df5482a03b036b5b2cf55ad786c9a788f805c6687665"
       },
       "windows-x86_64": {
-        "version": "9.7.4"
+        "version": "9.7.4",
+        "sha256": "641bdaf01004927194c561b956f14f915a3166c9b0f9b1b5464ae63152bf4b96"
       }
     }
   },
@@ -42,7 +44,28 @@
     "18": "18.7",
     "19": "19.0"
   },
-  "postgresql-windows": {},
+  "postgresql-windows": {
+    "15": {
+      "build": "15.20-1",
+      "sha256": "6fbe06a1c3d63494baa7a76ad6426968fa5b6cfdd37fbfd5c2febd3be748eb09"
+    },
+    "16": {
+      "build": "16.16-1",
+      "sha256": "5c0d06f3d26a929ecb36dd931409f1e51a4181355794a259b90aae8bffc57a9f"
+    },
+    "17": {
+      "build": "17.12-1",
+      "sha256": "a2cd8a774389347b70be7748ac4a37ef43cb6ee539c5fc3e85ae264b15e4a04c"
+    },
+    "18": {
+      "build": "18.7-1",
+      "sha256": "ead0bbc27fb678fa24dcf86b738981323042abd073c744103bf7f3aed23f9a33"
+    },
+    "19": {
+      "build": "19.0-1",
+      "sha256": "bc397f1e58f018e364262074c2e9d960f6169e7436892dbe6e73313d1bb201ff"
+    }
+  },
   "mongodb": {
     "7.0": "7.0.48",
     "8.0": "8.0.38",

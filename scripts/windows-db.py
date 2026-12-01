@@ -67,8 +67,8 @@ def fresh(path):
     return path
 
 
-def sha256_file(path):
-    h = hashlib.sha256()
+def sha256_file(path, algorithm="sha256"):
+    h = hashlib.new(algorithm)
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
@@ -195,7 +195,10 @@ def mysql(series):
     for pattern in ("*.pdb", "*.lib"):
         for f in stage.rglob(pattern):
             f.unlink()
-    buildinfo(stage, [f"mysql {version}", f"source {url} (official build, not modified; trimmed)", f"sha256 {digest}"])
+    # Oracle's download page shows only an MD5: a reviewer compares this one with it.
+    md5 = sha256_file(zp, "md5")
+    say(f"{name}: MD5 {md5} (compare with Oracle's download page)")
+    buildinfo(stage, [f"mysql {version}", f"source {url} (official build, not modified; trimmed)", f"sha256 {digest}", f"md5 {md5}"])
     archive = pack(stage, out)
     mysql_smoke(archive, version)
     pinned_or_stop(archive)
