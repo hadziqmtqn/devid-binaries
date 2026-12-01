@@ -107,6 +107,7 @@ jobs:
           OS=darwin ARCH=x86_64 scripts/mirror-caddy.sh
           OS=darwin ARCH=arm64 scripts/mirror-caddy.sh
           OS=linux ARCH=x86_64 scripts/mirror-caddy.sh
+          OS=windows ARCH=x86_64 scripts/mirror-caddy.sh
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v7
@@ -127,6 +128,7 @@ jobs:
           OS=darwin ARCH=x86_64 scripts/mirror-mailpit.sh
           OS=darwin ARCH=arm64 scripts/mirror-mailpit.sh
           OS=linux ARCH=x86_64 scripts/mirror-mailpit.sh
+          OS=windows ARCH=x86_64 scripts/mirror-mailpit.sh
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v7
@@ -135,8 +137,13 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  windows:
+    # Windows x86_64 (Devid D-066): PHP with its DLLs, the catalog's DLLs and nginx, mirrored and
+    # checked on a Windows runner (windows.yml).
+    uses: ./.github/workflows/windows.yml
+
   release:
-    needs: [php, nginx, caddy, mailpit]
+    needs: [php, nginx, caddy, mailpit, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

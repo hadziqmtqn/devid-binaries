@@ -2,7 +2,8 @@
 # Mirror the official Caddy release for Devid (no rebuild): verify it against Caddy's published
 # SHA-512 checksums, then repackage it with its license.
 #   OS=linux ARCH=x86_64 scripts/mirror-caddy.sh   -> dist/caddy-<ver>-<os>-<arch>.tar.gz (caddy + LICENSES/ + BUILDINFO)
-#   OS is darwin (default) or linux, ARCH x86_64 (default) or arm64 (macOS only for now, Devid D-057);
+#   OS is darwin (default), linux or windows (Devid D-066), ARCH x86_64 (default) or arm64 (macOS only for
+#   now, Devid D-057); Windows ships caddy.exe;
 #   it runs on any OS, since nothing is built.
 set -euo pipefail
 
@@ -17,6 +18,7 @@ case "$OS-$ARCH" in
   darwin-x86_64) ASSET="caddy_${CADDY_VER}_mac_amd64.tar.gz" ;;
   darwin-arm64) ASSET="caddy_${CADDY_VER}_mac_arm64.tar.gz" ;;
   linux-x86_64) ASSET="caddy_${CADDY_VER}_linux_amd64.tar.gz" ;;
+  windows-x86_64) ASSET="caddy_${CADDY_VER}_windows_amd64.zip" ;;   # Devid D-066
   *) echo "unknown OS-ARCH $OS-$ARCH" >&2; exit 1 ;;
 esac
 SUMS="caddy_${CADDY_VER}_checksums.txt"
@@ -31,11 +33,17 @@ curl -fsSLO "$BASE/$SUMS"
 grep " $ASSET\$" "$SUMS" > expected.txt || { echo "FAIL: $ASSET not listed in $SUMS" >&2; exit 1; }
 shasum -a 512 -c expected.txt
 
-mkdir unpacked && tar -xzf "$ASSET" -C unpacked
+mkdir unpacked
+case "$ASSET" in
+  *.zip) unzip -q "$ASSET" -d unpacked ;;
+  *) tar -xzf "$ASSET" -C unpacked ;;
+esac
+BIN=caddy
+[ "$OS" != windows ] || BIN=caddy.exe
 NAME="caddy-$CADDY_VER-$OS-$ARCH"
 STAGE="$WORK/stage/$NAME"
 mkdir -p "$STAGE/LICENSES"
-cp unpacked/caddy "$STAGE/caddy"
+cp "unpacked/$BIN" "$STAGE/$BIN"
 cp unpacked/LICENSE "$STAGE/LICENSES/caddy.txt"
 {
   echo "caddy $CADDY_VER"

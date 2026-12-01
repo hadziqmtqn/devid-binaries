@@ -14,7 +14,13 @@ Devid reads manifest.json to find, download and verify binaries:
 Extension archives (scripts/build-ext.sh) carry ext.json, which must agree with their file name.
 
 "arch" keys: "x86_64" and "arm64" are macOS builds, the keys every Devid release reads; Linux builds
-(Devid D-057) are "linux-x86_64", a key Devid on macOS never looks up.
+(Devid D-057) are "linux-x86_64" and Windows builds (Devid D-066) "windows-x86_64", keys Devid on
+macOS never looks up.
+
+An extension's fields come from the first archive in name order (darwin, then linux, then
+windows). When another platform's ext.json differs in one of them, as a Windows DLL's "file"
+(php_<name>.dll), "source" and "env" do, its "arch" entry carries the field too, along with its
+"dlls", the DLLs it needs beside it. Devid reads the "arch" entry's field when it has one.
 
 Usage: scripts/manifest.py --tag 2026.11.02 [--dist dist] [--repo owner/name]
        scripts/manifest.py --self-test
@@ -31,9 +37,9 @@ from datetime import datetime, timezone
 
 # php-8.4.27-darwin-x86_64.tar.gz / nginx-1.30.6-darwin-x86_64.tar.gz / caddy-2.11.7-darwin-x86_64.tar.gz
 # / mailpit-1.33.1-darwin-arm64.tar.gz / php-8.4.28-linux-x86_64.tar.gz
-NAME = re.compile(r"^(?P<tool>php|nginx|caddy|mailpit)-(?P<version>\d+\.\d+\.\d+)-(?P<os>darwin|linux)-(?P<arch>x86_64|arm64)\.tar\.gz$")
+NAME = re.compile(r"^(?P<tool>php|nginx|caddy|mailpit)-(?P<version>\d+\.\d+\.\d+)-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
 # ext-apcu-5.1.28-php8.4-darwin-x86_64.tar.gz
-EXT = re.compile(r"^ext-(?P<name>[a-z0-9_]+)-(?P<version>\d[\w.+]*(?:-\d[\w.+]*)*?)-php(?P<php>\d+\.\d+)-(?P<os>darwin|linux)-(?P<arch>x86_64|arm64)\.tar\.gz$")
+EXT = re.compile(r"^ext-(?P<name>[a-z0-9_]+)-(?P<version>\d[\w.+]*(?:-\d[\w.+]*)*?)-php(?P<php>\d+\.\d+)-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
 EXT_FIELDS = ("version", "type", "file", "php_api", "license", "source", "source_sha256", "env")
 
 
@@ -52,14 +58,19 @@ def parse_ext(name):
     return (m["name"], m["version"], m["php"], key(m)) if m else None
 
 
-def ext_info(path, name, version, php):
+def ext_file(name, arch):
+    """The extension's file: <name>.so, or php_<name>.dll on Windows."""
+    return f"php_{name}.dll" if arch.startswith("windows-") else f"{name}.so"
+
+
+def ext_info(path, name, version, php, arch="x86_64"):
     """ext.json from the archive, checked against the file name."""
     with tarfile.open(path, "r:gz") as tar:
         member = tar.extractfile("./ext.json")
         if member is None:
             sys.exit(f"{path.name}: no ext.json")
         info = json.load(member)
-    want = {"name": name, "version": version, "php": php, "file": f"{name}.so"}
+    want = {"name": name, "version": version, "php": php, "file": ext_file(name, arch)}
     for key, value in want.items():
         if info.get(key) != value:
             sys.exit(f"{path.name}: ext.json {key} is {info.get(key)!r}, expected {value!r}")
@@ -98,11 +109,16 @@ def build(dist, tag, repo):
         }
         if ext:
             name, version, php, arch = ext
-            info = ext_info(path, name, version, php)
+            info = ext_info(path, name, version, php, arch)
             slot = manifest.setdefault("extensions", {}).setdefault(php, {}).setdefault(
                 name, {**{k: info.get(k) for k in EXT_FIELDS}, "arch": {}})
             if slot["version"] != version:
                 sys.exit(f"two versions of extension {name} for PHP {php}: {slot['version']} / {version}")
+            for field in ("file", "source", "source_sha256", "env"):
+                if info.get(field) != slot.get(field):
+                    entry[field] = info.get(field)
+            if info.get("dlls"):
+                entry["dlls"] = info["dlls"]
             slot["arch"][arch] = entry
             continue
         tool, version, arch = parsed
@@ -129,7 +145,11 @@ def self_test():
     assert parse("nginx-1.30.6-darwin-arm64.tar.gz") == ("nginx", "1.30.6", "arm64")
     assert parse("mailpit-1.33.1-darwin-arm64.tar.gz") == ("mailpit", "1.33.1", "arm64")
     assert parse("php-8.4.28-linux-x86_64.tar.gz") == ("php", "8.4.28", "linux-x86_64")
-    assert parse("php-8.4.28-windows-x86_64.tar.gz") is None
+    assert parse("php-8.4.28-windows-x86_64.tar.gz") == ("php", "8.4.28", "windows-x86_64")
+    assert parse("nginx-1.30.8-windows-x86_64.tar.gz") == ("nginx", "1.30.8", "windows-x86_64")
+    assert parse_ext("ext-apcu-5.1.28-php8.4-windows-x86_64.tar.gz") == ("apcu", "5.1.28", "8.4", "windows-x86_64")
+    assert ext_file("apcu", "windows-x86_64") == "php_apcu.dll" and ext_file("apcu", "linux-x86_64") == "apcu.so"
+    assert parse("php-8.4.28-freebsd-x86_64.tar.gz") is None
     assert parse_ext("ext-apcu-5.1.28-php8.4-linux-x86_64.tar.gz") == ("apcu", "5.1.28", "8.4", "linux-x86_64")
     assert parse("evil-1.0.0-darwin-x86_64.tar.gz") is None
     assert parse_ext("ext-apcu-5.1.28-php8.4-darwin-x86_64.tar.gz") == ("apcu", "5.1.28", "8.4", "x86_64")
@@ -185,6 +205,22 @@ def self_test():
         assert set(m["nginx"]["arch"]) == {"x86_64", "linux-x86_64"}
         assert set(m["extensions"]["8.4"]["apcu"]["arch"]) == {"x86_64", "linux-x86_64"}
         assert sums.count("\n") == 7
+        # Windows builds join under "windows-x86_64"; a DLL's own fields ride in its "arch" entry.
+        (pathlib.Path(d) / "php-8.4.27-windows-x86_64.tar.gz").write_bytes(b"windows php")
+        win = {**good, "file": "php_apcu.dll", "source": "https://downloads.php.net/~windows/pecl/x.zip",
+               "source_sha256": "cd", "dlls": []}
+        ext_archive(d, "ext-apcu-5.1.28-php8.4-windows-x86_64.tar.gz", win)
+        m, sums = build(d, "t1", "o/r")
+        a = m["extensions"]["8.4"]["apcu"]
+        assert a["file"] == "apcu.so" and "file" not in a["arch"]["x86_64"] and "file" not in a["arch"]["linux-x86_64"]
+        w = a["arch"]["windows-x86_64"]
+        assert w["file"] == "php_apcu.dll" and w["source_sha256"] == "cd" and "env" not in w and "dlls" not in w
+        assert set(m["php"]["8.4"]["arch"]) == {"x86_64", "linux-x86_64", "windows-x86_64"}
+        win["dlls"] = ["CORE_RL_x.dll"]
+        ext_archive(d, "ext-apcu-5.1.28-php8.4-windows-x86_64.tar.gz", win)
+        assert build(d, "t1", "o/r")[0]["extensions"]["8.4"]["apcu"]["arch"]["windows-x86_64"]["dlls"] == ["CORE_RL_x.dll"]
+        for n in ["php-8.4.27-windows-x86_64.tar.gz", "ext-apcu-5.1.28-php8.4-windows-x86_64.tar.gz"]:
+            (pathlib.Path(d) / n).unlink()
         (pathlib.Path(d) / "php-8.5.13-linux-x86_64.tar.gz").write_bytes(b"newer linux php")
         try:
             build(d, "t1", "o/r")  # PHP 8.5 is 8.5.12 on macOS: one release, one version per minor

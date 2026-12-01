@@ -3,7 +3,8 @@
 # GitHub recorded when the asset was uploaded (Mailpit publishes no checksums file), then
 # repackage it with its license.
 #   OS=linux ARCH=x86_64 scripts/mirror-mailpit.sh   -> dist/mailpit-<ver>-<os>-<arch>.tar.gz (mailpit + LICENSES/ + BUILDINFO)
-#   OS is darwin (default) or linux, ARCH x86_64 (default) or arm64 (macOS only for now, Devid D-057);
+#   OS is darwin (default), linux or windows (Devid D-066), ARCH x86_64 (default) or arm64 (macOS only for
+#   now, Devid D-057); Windows ships mailpit.exe;
 #   it runs on any OS, since nothing is built.
 set -euo pipefail
 
@@ -19,6 +20,7 @@ case "$OS-$ARCH" in
   darwin-x86_64) ASSET="mailpit-darwin-amd64.tar.gz" ;;
   darwin-arm64) ASSET="mailpit-darwin-arm64.tar.gz" ;;
   linux-x86_64) ASSET="mailpit-linux-amd64.tar.gz" ;;
+  windows-x86_64) ASSET="mailpit-windows-amd64.zip" ;;   # Devid D-066
   *) echo "unknown OS-ARCH $OS-$ARCH" >&2; exit 1 ;;
 esac
 
@@ -32,13 +34,19 @@ curl -fsSLO "$BASE/$ASSET"
 echo "$DIGEST  $ASSET" > expected.txt
 shasum -a 256 -c expected.txt
 
-mkdir unpacked && tar -xzf "$ASSET" -C unpacked
-[ -f unpacked/mailpit ] && [ -f unpacked/LICENSE ] || { echo "FAIL: $ASSET lacks mailpit or LICENSE" >&2; exit 1; }
+mkdir unpacked
+case "$ASSET" in
+  *.zip) unzip -q "$ASSET" -d unpacked ;;
+  *) tar -xzf "$ASSET" -C unpacked ;;
+esac
+BIN=mailpit
+[ "$OS" != windows ] || BIN=mailpit.exe
+[ -f "unpacked/$BIN" ] && [ -f unpacked/LICENSE ] || { echo "FAIL: $ASSET lacks $BIN or LICENSE" >&2; exit 1; }
 NAME="mailpit-$MAILPIT_VER-$OS-$ARCH"
 STAGE="$WORK/stage/$NAME"
 mkdir -p "$STAGE/LICENSES"
-cp unpacked/mailpit "$STAGE/mailpit"
-chmod 755 "$STAGE/mailpit"
+cp "unpacked/$BIN" "$STAGE/$BIN"
+chmod 755 "$STAGE/$BIN"
 cp unpacked/LICENSE "$STAGE/LICENSES/mailpit.txt"
 {
   echo "mailpit $MAILPIT_VER"
