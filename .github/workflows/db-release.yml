@@ -197,11 +197,18 @@ jobs:
 
   release:
     needs: [build, distros, windows]
-    if: github.event_name != 'pull_request'
+    # Windows archives don't hold a release back until a Devid release reads them (Devid Phase 17 W6,
+    # db.py WINDOWS_REQUIRED): when a Windows job fails, the release goes out without that archive,
+    # with a warning. In run 46560861283 one smoke test's port alone kept everything from shipping.
+    if: >-
+      ${{ github.event_name != 'pull_request' && !cancelled()
+      && needs.build.result == 'success' && needs.distros.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - if: needs.windows.result != 'success'
+        run: echo "::warning title=Windows archives incomplete::the windows jobs ended ${{ needs.windows.result }}, so this release has only the Windows archives that passed"
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
