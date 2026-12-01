@@ -12,6 +12,9 @@
       "linux-x86_64": {
         "version": "8.4.13",
         "sha256": "5dfbb764f731df40ef9e4f5d69aed32bdac8ba1af20bd96b7d40a942d83d4ed2"
+      },
+      "windows-x86_64": {
+        "version": "8.4.13"
       }
     },
     "9.7": {
@@ -26,6 +29,9 @@
       "linux-x86_64": {
         "version": "9.7.4",
         "sha256": "1b022d85e2901e85d6f4df5482a03b036b5b2cf55ad786c9a788f805c6687665"
+      },
+      "windows-x86_64": {
+        "version": "9.7.4"
       }
     }
   },
@@ -36,6 +42,7 @@
     "18": "18.7",
     "19": "19.0"
   },
+  "postgresql-windows": {},
   "mongodb": {
     "7.0": "7.0.48",
     "8.0": "8.0.38",
