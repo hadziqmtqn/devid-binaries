@@ -1,0 +1,93 @@
+name: Windows runtime
+
+# Devid Phase 17 W2 (D-066): the Windows x86_64 builds, mirrored, not compiled, and checked on a
+# Windows runner before they are packed (scripts/windows-runtime.py):
+# - PHP 8.3 to 8.6 from the PHP project's own NTS builds, with redis, Xdebug and pcov, and the
+#   catalog's DLLs that exist for each version;
+# - nginx.org's Windows build of the nginx version the other platforms build.
+# "Build and release" calls it, so a release carries these next to the macOS and Linux builds. A pull
+# request that changes these scripts runs it too, adds Caddy's and Mailpit's Windows mirrors, writes
+# a manifest of the lot, and publishes nothing.
+
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - scripts/windows-runtime.py
+      - scripts/manifest.py
+      - scripts/mirror-caddy.sh
+      - scripts/mirror-mailpit.sh
+      - .github/workflows/windows.yml
+
+permissions:
+  contents: read
+
+jobs:
+  php:
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.3", "8.4", "8.5", "8.6"]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: python scripts/windows-runtime.py php ${{ matrix.php }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # upstream.py: avoid the anonymous API rate limit
+      - uses: actions/upload-artifact@v7
+        with:
+          name: php-${{ matrix.php }}-windows-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  nginx:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: python scripts/windows-runtime.py nginx
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nginx-windows-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  check:
+    # Pull requests only: Caddy's and Mailpit's Windows mirrors (release.yml makes them in its own
+    # caddy and mailpit jobs), and a manifest of everything Windows.
+    if: github.event_name == 'pull_request'
+    needs: [php, nginx]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: "*-windows-x86_64"
+          merge-multiple: true
+      - run: |
+          OS=windows ARCH=x86_64 scripts/mirror-caddy.sh
+          OS=windows ARCH=x86_64 scripts/mirror-mailpit.sh
+          python3 scripts/manifest.py --self-test
+          python3 scripts/manifest.py --tag windows-check --dist dist --repo "${{ github.repository }}"
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          m = json.load(open("dist/manifest.json"))
+          print("## Windows builds\n\n| What | Version | Size |\n|---|---|---|")
+          for tool in ("nginx", "caddy", "mailpit"):
+              e = m[tool]["arch"]["windows-x86_64"]
+              print(f"| {tool} | {m[tool]['version']} | {e['size'] >> 10} KB |")
+          for minor, p in sorted(m["php"].items()):
+              print(f"| PHP {minor} | {p['version']} | {p['arch']['windows-x86_64']['size'] >> 20} MB |")
+          for minor, exts in sorted(m.get("extensions", {}).items()):
+              names = ", ".join(f"{n} {e['version']}" for n, e in sorted(exts.items()))
+              print(f"| catalog, PHP {minor} | {names} | |")
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-manifest
+          path: dist/manifest.json

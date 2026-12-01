@@ -64,7 +64,7 @@ curl -fsSL https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-
 
 | Asset | Contents |
 |---|---|
-| `php-<version>-<os>-<arch>.tar.gz` | `php`, `php-fpm`, `modules/xdebug.so`, `modules/pcov.so`, `LICENSES/`, `BUILDINFO` |
+| `php-<version>-<os>-<arch>.tar.gz` | `php`, `php-fpm`, `modules/xdebug.so`, `modules/pcov.so`, `LICENSES/`, `BUILDINFO` (on Windows, see below) |
 | `nginx-<version>-<os>-<arch>.tar.gz` | `nginx` (OpenSSL, zlib and PCRE2 linked statically), `LICENSES/`, `BUILDINFO` |
 | `ext-<name>-<version>-php<minor>-<os>-<arch>.tar.gz` | one PHP extension built for that PHP release: `<name>.so`, `ext.json` (type, PHP API, license, source and the environment it needs), `LICENSES/`, `BUILDINFO`; imagick also has `etc/` (`policy.xml`, and `type.xml` with the fonts of macOS, or on Linux those of Debian and Ubuntu and of Arch, each font in both layouts) |
 | `caddy-<version>-<os>-<arch>.tar.gz` | the **official** Caddy build, unmodified and checked against Caddy's published SHA-512, plus its license and `BUILDINFO` |
@@ -75,8 +75,13 @@ curl -fsSL https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-
 `<os>-<arch>` is one of:
 - `darwin-x86_64` (Intel Macs) or `darwin-arm64` (Apple silicon), each built natively on its own GitHub runner;
 - `linux-x86_64`, built on Ubuntu for Devid on Linux (Devid D-057), which uses them from Devid 0.19.0. PHP and the extensions are built with static-php-cli's zig toolchain for glibc 2.17 and later, so they run on Ubuntu 22.04 and later, Debian 12 and later, and Arch Linux, and they load `.so` files. nginx is fully static (musl).
+- `windows-x86_64`, for Devid on Windows 11 (Devid D-066, Phase 17), which no Devid release reads yet. These are mirrors, not builds, checked on a Windows runner (`scripts/windows-runtime.py`):
+  - **PHP:** the PHP project's own NTS build. Its archive holds the zip's files (`php.exe`, `php-cgi.exe`, `php8.dll`, `ext\` and the libraries they load), plus `ext\php_redis.dll`, `modules\php_xdebug.dll` and `modules\php_pcov.dll` where a DLL exists for that PHP. There is no php-fpm on Windows, so Devid runs `php-cgi.exe`. The builds need the Visual C++ runtime.
+  - **Catalog extensions:** the PHP Foundation's DLLs, at the version each recipe pins. A recipe with no Windows DLL (memcached, swoole), or none for that PHP yet, is left out. An extension archive holds `php_<name>.dll` and the DLLs it loads, and its `ext.json` says so.
+  - **nginx:** nginx.org's Windows build, of the version the other platforms build.
+  - **Caddy and Mailpit:** their official Windows builds.
 
-In `manifest.json`, macOS builds are under the arch keys `x86_64` and `arm64`, and Linux builds under `linux-x86_64`.
+In `manifest.json`, macOS builds are under the arch keys `x86_64` and `arm64`, Linux builds under `linux-x86_64`, and Windows builds under `windows-x86_64`. Where a Windows extension differs from the others in a field such as `file` (`php_<name>.dll`), its `arch` entry carries that field, and its `dlls`.
 
 The PHP builds include these extensions: bcmath, ctype, curl, dom, exif, fileinfo, filter, gd, iconv, intl, mbstring, mysqli, opcache, openssl, pcntl, pdo, pdo_mysql, pdo_pgsql, pdo_sqlite, pgsql, phar, posix, readline, redis, session, simplexml, soap, sockets, sodium, sqlite3, tokenizer, xml, xmlreader, xmlwriter, zip, zlib.
 
