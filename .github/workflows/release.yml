@@ -144,10 +144,17 @@ jobs:
 
   release:
     needs: [php, nginx, caddy, mailpit, windows]
+    # Windows builds don't hold a release back until a Devid release reads them (Devid Phase 17 W6):
+    # when the windows job fails, the release goes out with what it built, or none of it, and a warning.
+    if: >-
+      ${{ !cancelled() && needs.php.result == 'success' && needs.nginx.result == 'success'
+      && needs.caddy.result == 'success' && needs.mailpit.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - if: needs.windows.result != 'success'
+        run: echo "::warning title=Windows builds incomplete::the windows job ended ${{ needs.windows.result }}, so this release has only the Windows builds that passed"
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:

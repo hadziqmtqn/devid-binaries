@@ -134,7 +134,21 @@ def unpacked(archive):
 
 
 def spare_port():
-    return random.randint(40000, 59999)
+    """A port for a smoke test, checked with a test bind. It is drawn below Windows' dynamic range
+    (49152 and up), where Hyper-V and WinNAT reserve blocks that no process may bind: in run
+    46560861283 PostgreSQL 19 drew one and got "Permission denied". A reserved port lower down fails
+    the test bind and another is drawn."""
+    import socket
+
+    for _ in range(50):
+        port = random.randint(20000, 39999)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    fail("no port between 20000 and 39999 could be bound")
 
 
 def run(cmd, timeout=300, **kwargs):
