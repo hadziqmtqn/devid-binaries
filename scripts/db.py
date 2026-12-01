@@ -8,6 +8,11 @@ their last build while the other platforms move on.
 MongoDB's SHA-256 comes from its own full.json, PostgreSQL's from the .sha256 file next to the source
 and mongosh's from the digest GitHub records for the release asset.
 
+Windows x86_64 (Devid D-066) comes from scripts/windows-db.py, on its own Windows runners: Oracle's ZIP
+Archive pinned under "windows-x86_64" like the other MySQL builds, EDB's PostgreSQL binaries zip pinned
+under "postgresql-windows" (its EDB build and SHA-256), and MongoDB's and mongosh's official Windows
+builds. A release needs every engine and series on every platform, Windows included.
+
   scripts/db.py series <engine>                 the pinned series, one per line (mysql, postgresql, mongodb)
   scripts/db.py version <engine> [<series>] [<os-arch>]
                                                 the pinned version (mongosh has no series; MySQL needs <os-arch>)
@@ -44,7 +49,9 @@ TARGETS = [
 ]
 # mysql-9.7.4-darwin-arm64.tar.gz / postgresql-17.12-linux-x86_64.tar.gz / mongosh-2.14.3-darwin-x86_64.tar.gz
 NAME = re.compile(r"^(?P<tool>mysql|postgresql|mongodb|mongosh)-(?P<version>\d+\.\d+(?:\.\d+)?)"
-                  r"-(?P<os>darwin|linux)-(?P<arch>x86_64|arm64)\.tar\.gz$")
+                  r"-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
+# The Windows key every engine has besides TARGETS' (Devid D-066), built by scripts/windows-db.py.
+WINDOWS = "windows-x86_64"
 
 
 def pins():
@@ -100,6 +107,7 @@ def mongodb_pick(full, version, os_name, arch):
         ("darwin", "x86_64"): ("macos", "base", "x86_64"),
         ("darwin", "arm64"): ("macos", "base", "arm64"),
         ("linux", "x86_64"): ("ubuntu2204", "targeted", "x86_64"),
+        ("windows", "x86_64"): ("windows", "base", "x86_64"),
     }[(os_name, arch)]
     for v in full["versions"]:
         if v["version"] != version:
@@ -144,6 +152,7 @@ def mysql_url(version, os_name, arch):
         ("darwin", "x86_64"): f"mysql-{version}-macos15-x86_64.tar.gz",
         ("darwin", "arm64"): f"mysql-{version}-macos15-arm64.tar.gz",
         ("linux", "x86_64"): f"mysql-{version}-linux-glibc2.28-x86_64-minimal.tar.xz",
+        ("windows", "x86_64"): f"mysql-{version}-winx64.zip",
     }[(os_name, arch)]
     return f"https://cdn.mysql.com/Downloads/MySQL-{series}/{name}"
 
@@ -185,11 +194,11 @@ def check():
     if vtuple(mongosh) > vtuple(p["mongosh"]):
         lines.append(f"- mongosh: {p['mongosh']} -> **{mongosh}**")
     for s, builds in p["mysql"].items():
-        for t in TARGETS:
-            have = builds[f"{t['os']}-{t['arch']}"]["version"]
-            newer = mysql_newer(have, t["os"], t["arch"])
+        for os_name, arch in [*((t["os"], t["arch"]) for t in TARGETS), ("windows", "x86_64")]:
+            have = builds[f"{os_name}-{arch}"]["version"]
+            newer = mysql_newer(have, os_name, arch)
             if newer:
-                lines.append(f"- MySQL {s} on {t['os']}-{t['arch']}: {have} -> **{newer}** (pin its SHA-256; "
+                lines.append(f"- MySQL {s} on {os_name}-{arch}: {have} -> **{newer}** (pin its SHA-256; "
                              "compare its MD5 with Oracle's download page)")
     if len(lines) == 2:
         lines.append("- every pinned database is on its newest release")
@@ -259,7 +268,7 @@ def build_manifest(dist, tag, repo, p):
         slot["arch"][key] = entry
     if not sums:
         sys.exit(f"no artifacts in {dist}")
-    want = {t["key"] for t in TARGETS}
+    want = {t["key"] for t in TARGETS} | {WINDOWS}
     for tool in ENGINES:
         for s in p[tool]:
             have = set(manifest.get(tool, {}).get(s, {}).get("arch", {}))
@@ -276,20 +285,25 @@ def self_test():
     import tempfile
 
     p = pins()
-    assert set(p) >= set(ENGINES) | {"mongosh", "sources"}
+    assert set(p) >= set(ENGINES) | {"mongosh", "sources", "postgresql-windows"}
     for s, builds in p["mysql"].items():
-        assert set(builds) == {"darwin-x86_64", "darwin-arm64", "linux-x86_64"}, s
+        assert set(builds) == {"darwin-x86_64", "darwin-arm64", "linux-x86_64", WINDOWS}, s
         for b in builds.values():
             assert series_of("mysql", b["version"]) == s and re.fullmatch(r"[0-9a-f]{64}", b["sha256"]), b
     for engine in ("postgresql", "mongodb"):
         for s, v in p[engine].items():
             assert series_of(engine, v) == s, (engine, s, v)
+    assert set(p["postgresql-windows"]) == set(p["postgresql"]), "an EDB build for every PostgreSQL series"
+    for s, b in p["postgresql-windows"].items():
+        assert b["build"].startswith(p["postgresql"][s] + "-") and re.fullmatch(r"[0-9a-f]{64}", b["sha256"]), (s, b)
     for src in p["sources"].values():
         assert re.fullmatch(r"[0-9a-f]{64}", src["sha256"]) and src["url"].startswith("https://")
     assert series_of("postgresql", "17.12") == "17" and series_of("mysql", "9.7.4") == "9.7"
     assert NAME.match("postgresql-17.12-linux-x86_64.tar.gz")["version"] == "17.12"
     assert NAME.match("mongodb-9.0.8-darwin-arm64.tar.gz")["tool"] == "mongodb"
-    assert not NAME.match("mysql-9.7.4-windows-x86_64.tar.gz") and not NAME.match("php-8.4.1-darwin-arm64.tar.gz")
+    assert NAME.match("mysql-9.7.4-windows-x86_64.tar.gz")["os"] == "windows" and not NAME.match("php-8.4.1-darwin-arm64.tar.gz")
+    assert not NAME.match("mysql-9.7.4-freebsd-x86_64.tar.gz")
+    assert mysql_url("8.4.13", "windows", "x86_64").endswith("/MySQL-8.4/mysql-8.4.13-winx64.zip")
     assert mysql_url("9.7.4", "linux", "x86_64").endswith("/MySQL-9.7/mysql-9.7.4-linux-glibc2.28-x86_64-minimal.tar.xz")
     assert mysql_newer("9.7.4", "darwin", "arm64", probe=lambda u: "9.7.5-macos15-arm64" in u or "9.7.7-" in u) == "9.7.7"
     assert mysql_newer("9.7.4", "darwin", "x86_64", probe=lambda u: "9.7.5-macos15-arm64" in u) is None
@@ -300,7 +314,8 @@ def self_test():
                 "archive": {"url": f"https://x/{target}-{arch}.tgz", "sha256": h}}
     full = {"versions": [
         {"version": "9.0.9", "production_release": True, "downloads": [
-            dl("macos", "base", "arm64"), dl("macos", "base", "x86_64", "b" * 64), dl("ubuntu2204", "targeted", "x86_64")]},
+            dl("macos", "base", "arm64"), dl("macos", "base", "x86_64", "b" * 64), dl("ubuntu2204", "targeted", "x86_64"),
+            dl("windows", "enterprise", "x86_64", "f" * 64), dl("windows", "base", "x86_64", "d" * 64)]},
         {"version": "9.0.8", "production_release": True, "downloads": [
             dl("macos", "enterprise", "arm64", "e" * 64), dl("macos", "base", "arm64", "c" * 64),
             dl("ubuntu2204", "targeted", "x86_64")]},
@@ -308,6 +323,7 @@ def self_test():
     ]}
     assert mongodb_pick(full, "9.0.8", "darwin", "arm64") == ("https://x/macos-arm64.tgz", "c" * 64)
     assert mongodb_pick(full, "9.0.9", "darwin", "x86_64")[1] == "b" * 64
+    assert mongodb_pick(full, "9.0.9", "windows", "x86_64")[1] == "d" * 64
     assert mongodb_latest(full) == {"9.0": "9.0.9"}
     for bad in [("9.0.8", "darwin", "x86_64"), ("8.0.1", "darwin", "arm64")]:
         try:
@@ -320,22 +336,24 @@ def self_test():
     assert len(m) == 3 * (2 + len(p["postgresql"])) and {j["key"] for j in m} == {"x86_64", "arm64", "linux-x86_64"}
 
     small = {"mysql": {"8.4": {"darwin-x86_64": {"version": "8.4.11"}, "darwin-arm64": {"version": "8.4.13"},
-                               "linux-x86_64": {"version": "8.4.13"}},
-                       "9.7": {k: {"version": "9.7.4"} for k in ["darwin-x86_64", "darwin-arm64", "linux-x86_64"]}},
+                               "linux-x86_64": {"version": "8.4.13"}, WINDOWS: {"version": "8.4.13"}},
+                       "9.7": {k: {"version": "9.7.4"} for k in ["darwin-x86_64", "darwin-arm64", "linux-x86_64", WINDOWS]}},
              "postgresql": {"17": "17.12"}, "mongodb": {}, "mongosh": "2.14.3"}
     with tempfile.TemporaryDirectory() as d:
         names = [f"{tool}-{v}-{os_arch}.tar.gz" for tool, v in [("mysql", "9.7.4"), ("postgresql", "17.12"), ("mongosh", "2.14.3")]
-                 for os_arch in ["darwin-x86_64", "darwin-arm64", "linux-x86_64"]]
-        names += ["mysql-8.4.11-darwin-x86_64.tar.gz", "mysql-8.4.13-darwin-arm64.tar.gz", "mysql-8.4.13-linux-x86_64.tar.gz"]
+                 for os_arch in ["darwin-x86_64", "darwin-arm64", "linux-x86_64", WINDOWS]]
+        names += ["mysql-8.4.11-darwin-x86_64.tar.gz", "mysql-8.4.13-darwin-arm64.tar.gz", "mysql-8.4.13-linux-x86_64.tar.gz",
+                  f"mysql-8.4.13-{WINDOWS}.tar.gz"]
         for n_ in names:
             (pathlib.Path(d) / n_).write_bytes(n_.encode())
         man, sums = build_manifest(d, "db-t1", "o/r", small)
-        assert set(man["mysql"]["9.7"]["arch"]) == {"x86_64", "arm64", "linux-x86_64"}
+        assert set(man["mysql"]["9.7"]["arch"]) == {"x86_64", "arm64", "linux-x86_64", WINDOWS}
         assert man["postgresql"]["17"]["version"] == "17.12" and man["mongosh"]["version"] == "2.14.3"
         e = man["mysql"]["9.7"]["arch"]["linux-x86_64"]
         assert e["url"] == "https://github.com/o/r/releases/download/db-t1/mysql-9.7.4-linux-x86_64.tar.gz"
         assert e["sha256"] == hashlib.sha256(b"mysql-9.7.4-linux-x86_64.tar.gz").hexdigest()
-        assert sums.count("\n") == 12
+        assert sums.count("\n") == 16
+        assert man["mongosh"]["arch"][WINDOWS]["url"].endswith(f"/mongosh-2.14.3-{WINDOWS}.tar.gz")
         m84 = man["mysql"]["8.4"]
         assert m84["version"] == "8.4.13" and m84["arch"]["x86_64"]["version"] == "8.4.11"
         assert m84["arch"]["arm64"]["url"].endswith("/mysql-8.4.13-darwin-arm64.tar.gz")

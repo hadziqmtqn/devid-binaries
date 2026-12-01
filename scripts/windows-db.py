@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Windows x86_64 database archives for Devid (Phase 17 W2, D-066): the official builds, mirrored,
+trimmed as on the other platforms, and smoke-tested on a Windows runner as they ship.
+
+  python scripts/windows-db.py mysql <series>       -> dist/mysql-<ver>-windows-x86_64.tar.gz
+  python scripts/windows-db.py postgresql <series>  -> dist/postgresql-<ver>-windows-x86_64.tar.gz
+  python scripts/windows-db.py mongodb <series>     -> dist/mongodb-<ver>-windows-x86_64.tar.gz
+  python scripts/windows-db.py mongosh              -> dist/mongosh-<ver>-windows-x86_64.tar.gz
+  python scripts/windows-db.py matrix               the db release workflow's Windows jobs (JSON)
+
+Sources:
+- MySQL: Oracle's "ZIP Archive" for Windows, checked against the SHA-256 that db/versions.json pins
+  under "windows-x86_64" (reviewed in its pull request, as for the other platforms). Left out, as
+  elsewhere: debug builds and plugins, the MeCab parser, import libraries and headers.
+- PostgreSQL: EDB's binaries zip, the one postgresql.org names for bundling PostgreSQL in another
+  program. db/versions.json pins its EDB build (such as 18.7-1) and SHA-256 under
+  "postgresql-windows". Kept: bin\\, lib\\, share\\ and include\\, as elsewhere; left out: pgAdmin 4,
+  StackBuilder, documentation and debug symbols.
+- MongoDB: the Community build for Windows, checked against the SHA-256 in MongoDB's full.json;
+  bin\\mongod.exe, as elsewhere.
+- mongosh: the win32-x64 zip, checked against the SHA-256 GitHub records for the release asset.
+
+A pin that db/versions.json lacks stops the job after its smoke test, with the digest to review
+and pin; the archive is not written.
+
+The smoke test unpacks the archive into a fresh folder, makes a data directory, starts the server on
+127.0.0.1 and a spare port, runs a query with the bundled client, and stops it with its own command:
+mysqladmin shutdown; pg_ctl stop (pg_ctl also starts it, since PostgreSQL refuses an elevated token,
+which pg_ctl drops); MongoDB's shutdown command, as `mongod --shutdown` is Linux-only.
+"""
+
+import hashlib
+import json
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+import zipfile
+from datetime import datetime, timezone
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import db  # noqa: E402  (db.py: pins and MongoDB's full.json)
+
+WORK = pathlib.Path(os.environ.get("WORK", ROOT / "work")) / "windows-db"
+DIST = pathlib.Path(os.environ.get("DIST", ROOT / "dist"))
+OS_ARCH = "windows-x86_64"
+UNPINNED = []
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def fail(text):
+    sys.exit(f"FAIL: {text}")
+
+
+def fresh(path):
+    shutil.rmtree(path, ignore_errors=True)
+    path.mkdir(parents=True)
+    return path
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch(urls, name, sha=None, what=""):
+    """The first URL that downloads, into WORK/downloads/<name>. Checks `sha` when pinned; otherwise
+    records the digest to pin. Returns (path, url, sha256)."""
+    path = WORK / "downloads" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    errors = []
+    for url in urls:
+        if not path.exists():
+            r = subprocess.run(["curl.exe", "-fsSL", "--retry", "5", "--retry-all-errors", "-o", str(path), url])
+            if r.returncode != 0:
+                errors.append(f"{url}: curl {r.returncode}")
+                path.unlink(missing_ok=True)
+                continue
+        digest = sha256_file(path)
+        if sha and digest != sha:
+            fail(f"{url}: SHA-256 {digest} does not match the pin {sha}")
+        if not sha:
+            UNPINNED.append(f"{what or name}: sha256 {digest} ({url})")
+        say(f"{name}: {path.stat().st_size >> 20} MB, SHA-256 {'matches its pin' if sha else digest + ' (not pinned)'}")
+        return path, url, digest
+    fail("; ".join(errors))
+
+
+def unzip(path, dest):
+    with zipfile.ZipFile(path) as z:
+        z.extractall(dest)
+    return dest
+
+
+def only_child(folder):
+    kids = [p for p in folder.iterdir() if p.is_dir()]
+    if len(kids) != 1:
+        fail(f"{folder} holds {len(kids)} folders, expected one")
+    return kids[0]
+
+
+def buildinfo(stage, lines):
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (stage / "BUILDINFO").write_text("\n".join([*lines, "os windows", "arch x86_64", f"mirrored {stamp}"]) + "\n", encoding="utf-8")
+
+
+def pack(stage, name):
+    DIST.mkdir(parents=True, exist_ok=True)
+    out = DIST / f"{name}.tar.gz"
+    with tarfile.open(out, "w:gz") as tar:
+        tar.add(stage, arcname=".")
+    say(f"packed {out.name} ({out.stat().st_size >> 20} MB)")
+    return out
+
+
+def unpacked(archive):
+    """The archive as it ships, unpacked into a fresh folder."""
+    folder = fresh(WORK / "smoke" / archive.name.removesuffix(".tar.gz"))
+    with tarfile.open(archive) as tar:
+        tar.extractall(folder, filter="data")
+    return folder
+
+
+def spare_port():
+    return random.randint(40000, 59999)
+
+
+def run(cmd, timeout=300, **kwargs):
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, errors="replace", timeout=timeout, **kwargs)
+
+
+def until(fn, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if fn():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def tail(path, n=40):
+    try:
+        return "\n".join(pathlib.Path(path).read_text(errors="replace").splitlines()[-n:])
+    except OSError:
+        return ""
+
+
+def pinned_or_stop(archive):
+    """After the smoke test: an archive from an unpinned download is removed, and the job stops
+    with the digests to review and pin."""
+    if UNPINNED:
+        archive.unlink(missing_ok=True)
+        fail("db/versions.json lacks these pins; review and add them:\n  " + "\n  ".join(UNPINNED))
+
+
+# MySQL.
+def mysql(series):
+    p = db.pins()
+    build = p["mysql"].get(series, {}).get(OS_ARCH)
+    if not build:
+        fail(f"db/versions.json pins no MySQL {series} for {OS_ARCH}")
+    version, sha = build["version"], build.get("sha256")
+    name = f"mysql-{version}-winx64.zip"
+    zp, url, digest = fetch(
+        [f"https://cdn.mysql.com/Downloads/MySQL-{series}/{name}", f"https://downloads.mysql.com/archives/get/p/23/file/{name}"],
+        name, sha, f"mysql {series} {OS_ARCH} {version}",
+    )
+    src = only_child(unzip(zp, fresh(WORK / "unzip" / f"mysql-{series}")))
+    if not (src / "bin" / "mysqld.exe").exists() or not (src / "LICENSE").exists():
+        fail(f"{name} lacks bin\\mysqld.exe or LICENSE")
+    out = f"mysql-{version}-{OS_ARCH}"
+    stage = fresh(WORK / "stage" / out)
+    for part in ("bin", "lib", "share", "docs"):
+        if (src / part).exists():
+            shutil.copytree(src / part, stage / part)
+    (stage / "LICENSES").mkdir()
+    shutil.copy2(src / "LICENSE", stage / "LICENSES" / "mysql.txt")
+    if (src / "README").exists():
+        shutil.copy2(src / "README", stage / "LICENSES" / "mysql-README.txt")
+    for gone in ("bin/mysqld-debug.exe", "lib/plugin/debug", "lib/mecab", "lib/plugin/libpluginmecab.dll", "include"):
+        target = stage / gone
+        shutil.rmtree(target, ignore_errors=True) if target.is_dir() else target.unlink(missing_ok=True)
+    for pattern in ("*.pdb", "*.lib"):
+        for f in stage.rglob(pattern):
+            f.unlink()
+    buildinfo(stage, [f"mysql {version}", f"source {url} (official build, not modified; trimmed)", f"sha256 {digest}"])
+    archive = pack(stage, out)
+    mysql_smoke(archive, version)
+    pinned_or_stop(archive)
+
+
+def mysql_smoke(archive, version):
+    root = unpacked(archive)
+    bin_, data, log = root / "bin", root.parent / f"{root.name}-data", root.parent / f"{root.name}.log"
+    shutil.rmtree(data, ignore_errors=True)
+    base = ["--no-defaults", f"--basedir={root}", f"--datadir={data}"]
+    r = run([bin_ / "mysqld.exe", *base, "--initialize-insecure", "--console"], timeout=600)
+    if r.returncode != 0:
+        fail(f"mysqld --initialize-insecure: {r.stdout[-800:]}{r.stderr[-800:]}")
+    port = spare_port()
+    with open(log, "w", encoding="utf-8") as out:
+        server = subprocess.Popen([str(bin_ / "mysqld.exe"), *base, f"--port={port}", "--bind-address=127.0.0.1", "--mysqlx=OFF", "--console"],
+                                  stdout=out, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+    admin = [bin_ / "mysqladmin.exe", "--no-defaults", "-h127.0.0.1", f"-P{port}", "-uroot"]
+    if not until(lambda: run([*admin, "ping"], timeout=10).returncode == 0, 120):
+        server.kill()
+        fail(f"mysqld did not answer:\n{tail(log)}")
+    r = run([bin_ / "mysql.exe", "--no-defaults", "-h127.0.0.1", f"-P{port}", "-uroot", "-N", "-e", "SELECT VERSION()"])
+    if version not in r.stdout:
+        server.kill()
+        fail(f"mysql.exe: {r.stdout}{r.stderr}")
+    run([*admin, "shutdown"], timeout=120)
+    try:
+        server.wait(120)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        fail("mysqladmin shutdown did not stop mysqld")
+    if server.returncode != 0 or "Shutdown complete" not in tail(log, 400):
+        fail(f"mysqld stopped with {server.returncode}:\n{tail(log)}")
+    say(f"ok: MySQL {version} starts, answers SELECT VERSION() and stops cleanly")
+
+
+# PostgreSQL.
+def postgresql(series):
+    p = db.pins()
+    version = p["postgresql"][series]
+    pin = p.get("postgresql-windows", {}).get(series, {})
+    builds = [pin["build"]] if pin.get("build") else [f"{version}-{n}" for n in (1, 2, 3)]
+    if pin.get("build") and not pin["build"].startswith(version + "-"):
+        fail(f"postgresql-windows {series} pins build {pin['build']}, not of {version}")
+    urls = [f"https://get.enterprisedb.com/postgresql/postgresql-{b}-windows-x64-binaries.zip" for b in builds]
+    if not pin.get("build"):
+        urls = [u for u in urls if db.exists(u)][:1] or urls
+    build = urls[0].rsplit("postgresql-", 1)[1].removesuffix("-windows-x64-binaries.zip")
+    zp, url, digest = fetch(urls, f"postgresql-{version}-windows-x64-binaries.zip", pin.get("sha256"),
+                            f"postgresql-windows {series} build {build}")
+    src = unzip(zp, fresh(WORK / "unzip" / f"postgresql-{series}")) / "pgsql"
+    if not (src / "bin" / "postgres.exe").exists():
+        fail(f"{zp.name} lacks pgsql\\bin\\postgres.exe")
+    out = f"postgresql-{version}-{OS_ARCH}"
+    stage = fresh(WORK / "stage" / out)
+    for part in ("bin", "lib", "share", "include"):
+        if (src / part).exists():
+            shutil.copytree(src / part, stage / part)
+    (stage / "LICENSES").mkdir()
+    for f in src.glob("*"):
+        if f.is_file() and f.suffix.lower() in (".txt", "") and any(k in f.name.lower() for k in ("licen", "copyright")):
+            shutil.copy2(f, stage / "LICENSES" / f"postgresql-{f.name}")
+    copyright_ = src / "doc" / "COPYRIGHT"
+    if copyright_.exists():
+        shutil.copy2(copyright_, stage / "LICENSES" / "postgresql.txt")
+    for f in stage.rglob("*.pdb"):
+        f.unlink()
+    buildinfo(stage, [f"postgresql {version}", f"source {url} (EDB's binaries zip, not modified; trimmed)", f"edb_build {build}", f"sha256 {digest}"])
+    archive = pack(stage, out)
+    postgresql_smoke(archive, version)
+    pinned_or_stop(archive)
+
+
+def postgresql_smoke(archive, version):
+    root = unpacked(archive)
+    bin_, data, log = root / "bin", root.parent / f"{root.name}-data", root.parent / f"{root.name}.log"
+    shutil.rmtree(data, ignore_errors=True)
+    r = run([bin_ / "initdb.exe", "-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-instructions"], timeout=600)
+    if r.returncode != 0:
+        fail(f"initdb: {r.stdout[-800:]}{r.stderr[-800:]}")
+    port = spare_port()
+    # pg_ctl's server inherits its standard handles: a file, not pipes, or subprocess waits on them.
+    with open(root.parent / f"{root.name}.pg_ctl", "w", encoding="utf-8") as out:
+        code = subprocess.run([str(bin_ / "pg_ctl.exe"), "start", "-D", str(data), "-o", f"-p {port} -c listen_addresses=127.0.0.1",
+                               "-l", str(log), "-w", "-t", "120"], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              timeout=180).returncode
+    if code != 0:
+        fail(f"pg_ctl start exited {code}:\n{tail(log)}")
+    lines = (data / "postmaster.pid").read_text().splitlines()
+    if len(lines) < 8 or lines[7].strip() != "ready":
+        fail(f"postmaster.pid does not say ready on line 8: {lines}")
+    r = run([bin_ / "psql.exe", "-h", "127.0.0.1", "-p", port, "-U", "postgres", "-At", "-c", "SELECT version()"])
+    if f"PostgreSQL {version}" not in r.stdout:
+        fail(f"psql: {r.stdout}{r.stderr}")
+    with open(root.parent / f"{root.name}.pg_ctl", "a", encoding="utf-8") as out:
+        code = subprocess.run([str(bin_ / "pg_ctl.exe"), "stop", "-D", str(data), "-m", "fast", "-w"], stdout=out,
+                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=180).returncode
+    if code != 0 or "database system is shut down" not in tail(log, 400):
+        fail(f"pg_ctl stop exited {code}:\n{tail(log)}")
+    say(f"ok: PostgreSQL {version} starts through pg_ctl, says ready, answers psql and stops cleanly")
+
+
+# MongoDB and mongosh.
+def mongosh_archive():
+    version = db.pins()["mongosh"]
+    asset = f"mongosh-{version}-win32-x64.zip"
+    release = json.loads(db.get(f"https://api.github.com/repos/mongodb-js/mongosh/releases/tags/v{version}"))
+    entry = next((a for a in release.get("assets", []) if a["name"] == asset), None)
+    if not entry or not str(entry.get("digest", "")).startswith("sha256:"):
+        fail(f"mongosh {version}: no {asset} with a digest on GitHub")
+    zp, url, digest = fetch([entry["browser_download_url"]], asset, entry["digest"].removeprefix("sha256:"))
+    src = only_child(unzip(zp, fresh(WORK / "unzip" / "mongosh")))
+    out = f"mongosh-{version}-{OS_ARCH}"
+    stage = fresh(WORK / "stage" / out)
+    (stage / "bin").mkdir()
+    for f in (src / "bin").iterdir():
+        shutil.copy2(f, stage / "bin" / f.name)
+    (stage / "LICENSES").mkdir()
+    for f in src.iterdir():
+        if f.is_file() and any(k in f.name.upper() for k in ("LICENSE", "THIRD_PARTY", "NOTICE")):
+            shutil.copy2(f, stage / "LICENSES" / f"mongosh-{f.name}")
+    buildinfo(stage, [f"mongosh {version}", f"source {url} (official build, not modified)", f"sha256 {digest}"])
+    archive = pack(stage, out)
+    r = run([unpacked(archive) / "bin" / "mongosh.exe", "--version"], timeout=60)
+    if version not in r.stdout:
+        fail(f"mongosh --version: {r.stdout}{r.stderr}")
+    say(f"ok: mongosh {version} runs")
+    return archive
+
+
+def mongodb(series):
+    version = db.pins()["mongodb"][series]
+    url, sha = db.mongodb_pick(db.mongodb_full(), version, "windows", "x86_64")
+    zp, url, digest = fetch([url], url.rsplit("/", 1)[-1], sha)
+    src = only_child(unzip(zp, fresh(WORK / "unzip" / f"mongodb-{series}")))
+    if not (src / "bin" / "mongod.exe").exists() or not (src / "LICENSE-Community.txt").exists():
+        fail(f"{zp.name} lacks bin\\mongod.exe or LICENSE-Community.txt")
+    out = f"mongodb-{version}-{OS_ARCH}"
+    stage = fresh(WORK / "stage" / out)
+    (stage / "bin").mkdir()
+    shutil.copy2(src / "bin" / "mongod.exe", stage / "bin" / "mongod.exe")
+    (stage / "LICENSES").mkdir()
+    shutil.copy2(src / "LICENSE-Community.txt", stage / "LICENSES" / "mongodb-sspl.txt")
+    for f in ("MPL-2", "THIRD-PARTY-NOTICES", "README"):
+        if (src / f).exists():
+            shutil.copy2(src / f, stage / "LICENSES" / f"mongodb-{f}.txt")
+    buildinfo(stage, [f"mongodb {version}", f"source {url} (official Community build, not modified; mongod.exe)", f"sha256 {digest}"])
+    archive = pack(stage, out)
+    mongodb_smoke(archive, version)
+
+
+def mongodb_smoke(archive, version):
+    shell = sorted(DIST.glob("mongosh-*.tar.gz")) or [mongosh_archive()]
+    mongosh = unpacked(shell[-1]) / "bin" / "mongosh.exe"
+    root = unpacked(archive)
+    data, log = fresh(root.parent / f"{root.name}-data"), root.parent / f"{root.name}.log"
+    port = spare_port()
+    server = subprocess.Popen([str(root / "bin" / "mongod.exe"), "--dbpath", str(data), "--port", str(port), "--bind_ip", "127.0.0.1",
+                               "--logpath", str(log)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+    uri = f"mongodb://127.0.0.1:{port}/?directConnection=true"
+    ping = lambda: run([mongosh, uri, "--quiet", "--eval", "db.adminCommand({ping: 1}).ok"], timeout=30).stdout.strip() == "1"  # noqa: E731
+    if not until(ping, 120):
+        server.kill()
+        fail(f"mongod did not answer:\n{tail(log)}")
+    r = run([mongosh, uri, "--quiet", "--eval", 'db.w.insertOne({a: 1}); db.w.findOne().a'], timeout=60)
+    if r.stdout.strip().splitlines()[-1:] != ["1"]:
+        server.kill()
+        fail(f"mongosh insert and find: {r.stdout}{r.stderr}")
+    run([mongosh, uri, "--quiet", "--eval", "db.adminCommand({shutdown: 1})"], timeout=60)
+    try:
+        server.wait(120)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        fail("the shutdown command did not stop mongod")
+    if server.returncode != 0:
+        fail(f"mongod exited {server.returncode}:\n{tail(log)}")
+    say(f"ok: MongoDB {version} starts, answers mongosh and stops cleanly with its shutdown command")
+
+
+def matrix():
+    p = db.pins()
+    jobs = [{"engine": "mysql", "series": s} for s in p["mysql"]]
+    jobs += [{"engine": "postgresql", "series": s} for s in p["postgresql"]]
+    jobs += [{"engine": "mongodb", "series": s} for s in p["mongodb"]]
+    jobs.append({"engine": "mongosh", "series": ""})
+    out = json.dumps({"include": jobs})
+    print(out)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"windows_matrix={out}\n")
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["matrix"]:
+        matrix()
+    elif args == ["mongosh"]:
+        mongosh_archive()
+    elif len(args) == 2 and args[0] in ("mysql", "postgresql", "mongodb"):
+        {"mysql": mysql, "postgresql": postgresql, "mongodb": mongodb}[args[0]](args[1])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

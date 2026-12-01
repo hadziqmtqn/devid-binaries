@@ -1,7 +1,9 @@
 name: Databases
 
 # Database binaries for Devid (D-058): MySQL and MongoDB (with mongosh) mirrored from their official
-# builds, PostgreSQL built from source, for macOS on Intel and Apple silicon and Linux x86_64.
+# builds, PostgreSQL built from source, for macOS on Intel and Apple silicon and Linux x86_64; and for
+# Windows x86_64 (Devid D-066), all four mirrored from their official Windows builds, PostgreSQL's
+# from EDB's binaries zip (scripts/windows-db.py, on Windows runners).
 # A release track of its own (db-YYYY.MM.DD-N, and db-latest with the newest manifest.json), apart
 # from the runtime releases of release.yml: nothing Devid reads today changes.
 #
@@ -32,6 +34,7 @@ on:
       - scripts/mirror-mongosh.sh
       - scripts/build-postgres.sh
       - scripts/db-linux-libs.sh
+      - scripts/windows-db.py
       - .github/workflows/db-release.yml
   schedule:
     - cron: "15 1 * * 1"   # Monday 08:15 Asia/Jakarta, after check-upstream.yml
@@ -121,6 +124,39 @@ jobs:
   # built them: Arch (OpenSSL 4, no narrow libncurses), Debian 12 and Ubuntu 22.04 (the oldest).
   # Each runs as an ordinary user, since PostgreSQL refuses root. The images are minimal, so
   # libcurl 4, which every desktop has and mongod needs, is installed where it is missing.
+  windows-plan:
+    # No self-test here: a Windows pin that db/versions.json lacks is found by the jobs below, which
+    # print its digest for review.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.windows_matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: matrix
+        run: python3 scripts/windows-db.py matrix
+
+  windows:
+    # Windows x86_64 (Devid D-066): each archive mirrored, trimmed and smoke-tested on its own runner.
+    needs: windows-plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.windows-plan.outputs.matrix) }}
+    name: ${{ matrix.engine }} ${{ matrix.series }} windows-x86_64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Mirror and smoke-test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # mongosh's digest
+        run: python scripts/windows-db.py ${{ matrix.engine }} ${{ matrix.series }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: db-${{ matrix.engine }}-${{ matrix.series || 'all' }}-windows-x86_64
+          path: dist/${{ matrix.engine }}-*.tar.gz
+          if-no-files-found: error
+
   distros:
     needs: build
     strategy:
@@ -160,7 +196,7 @@ jobs:
           done
 
   release:
-    needs: [build, distros]
+    needs: [build, distros, windows]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
