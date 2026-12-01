@@ -120,10 +120,6 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  # The Linux archives on the distributions Devid targets, not only on the Ubuntu 24.04 runner that
-  # built them: Arch (OpenSSL 4, no narrow libncurses), Debian 12 and Ubuntu 22.04 (the oldest).
-  # Each runs as an ordinary user, since PostgreSQL refuses root. The images are minimal, so
-  # libcurl 4, which every desktop has and mongod needs, is installed where it is missing.
   digests:
     # Pull requests: the SHA-256 and MD5 of each MySQL archive db/versions.json lists without a
     # SHA-256 (db.py digests), downloaded on the runner, for review against Oracle's download page
@@ -168,6 +164,10 @@ jobs:
           path: dist/${{ matrix.engine }}-*.tar.gz
           if-no-files-found: error
 
+  # The Linux archives on the distributions Devid targets, not only on the Ubuntu 24.04 runner that
+  # built them: Arch (OpenSSL 4, no narrow libncurses), Debian 12 and Ubuntu 22.04 (the oldest).
+  # Each runs as an ordinary user, since PostgreSQL refuses root. The images are minimal, so
+  # libcurl 4, which every desktop has and mongod needs, is installed where it is missing.
   distros:
     needs: build
     strategy:
