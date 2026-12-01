@@ -291,8 +291,23 @@ def build_php(series):
 
 
 # The catalog.
+def git_bash():
+    """Git's bash. A bare "bash" from Python is System32's WSL launcher: Windows searches its system
+    folder before PATH, and that launcher printed an error that read as "skip" for every recipe
+    (devid-binaries#27's first run)."""
+    git = shutil.which("git")
+    if git:
+        for candidate in (pathlib.Path(git).parent.parent / "bin" / "bash.exe", pathlib.Path(git).parent / "bash.exe"):
+            if candidate.exists():
+                return str(candidate)
+    fallback = pathlib.Path(r"C:\Program Files\Git\bin\bash.exe")
+    if fallback.exists():
+        return str(fallback)
+    sys.exit("FAIL: Git's bash.exe not found; the recipes need it")
+
+
 def recipe(name, series, version):
-    """A recipe's settings, read by bash (Git Bash on the runner) the way build-ext.sh sources it."""
+    """A recipe's settings, read by Git's bash the way build-ext.sh sources it."""
     script = (
         'set +eu; VERSION="" TYPE=extension LICENSE="" SKIP="" SMOKE="" INI=(); '
         f'source "extensions/{name}.sh" >/dev/null 2>&1; '
@@ -300,10 +315,16 @@ def recipe(name, series, version):
     )
     env = {**os.environ, "PHP_VER": series, "FULL": version, "OS": OS, "ARCH": ARCH,
            "WORK": str(WORK), "BR": str(WORK / "br"), "RECIPES": str(ROOT / "extensions")}
-    r = subprocess.run(["bash", "-c", script], capture_output=True, cwd=ROOT, env=env)
+    bash = git_bash() if os.name == "nt" else "bash"
+    r = subprocess.run([bash, "-c", script], capture_output=True, cwd=ROOT, env=env)
     fields = r.stdout.decode("utf-8", "replace").split("\0")
     keys = ("version", "type", "license", "skip", "smoke", "ini")
-    return dict(zip(keys, fields + [""] * (len(keys) - len(fields))))
+    if r.returncode != 0 or len(fields) != len(keys) + 1:
+        sys.exit(f"FAIL: could not read extensions/{name}.sh ({bash}, exit {r.returncode}): {r.stderr[-300:]!r}")
+    out = dict(zip(keys, fields))
+    if out["type"] not in ("extension", "zend_extension") or (name != "ldap" and not out["skip"] and not out["version"]):
+        sys.exit(f"FAIL: extensions/{name}.sh read as {out}")
+    return out
 
 
 def build_catalog(series, php, version, api):
