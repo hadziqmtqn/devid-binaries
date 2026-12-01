@@ -124,6 +124,17 @@ jobs:
   # built them: Arch (OpenSSL 4, no narrow libncurses), Debian 12 and Ubuntu 22.04 (the oldest).
   # Each runs as an ordinary user, since PostgreSQL refuses root. The images are minimal, so
   # libcurl 4, which every desktop has and mongod needs, is installed where it is missing.
+  digests:
+    # Pull requests: the SHA-256 and MD5 of each MySQL archive db/versions.json lists without a
+    # SHA-256 (db.py digests), downloaded on the runner, for review against Oracle's download page
+    # before the pin. Until then plan's self-test fails, as it should.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/db.py digests
+
   windows-plan:
     # No self-test here: a Windows pin that db/versions.json lacks is found by the jobs below, which
     # print its digest for review.

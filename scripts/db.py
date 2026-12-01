@@ -25,6 +25,7 @@ failed one is left out, and the macOS and Linux builds still ship (WINDOWS_REQUI
   scripts/db.py manifest --tag T [--dist dist] [--repo owner/name]
                                                 write manifest.json and checksums.txt for the db release
   scripts/db.py check                           report newer upstream versions and series, changes nothing
+  scripts/db.py digests                         SHA-256 and MD5 of each MySQL archive pinned without a SHA-256
   scripts/db.py --self-test
 """
 
@@ -49,7 +50,7 @@ TARGETS = [
     {"os": "linux", "arch": "x86_64", "key": "linux-x86_64", "runner": "ubuntu-24.04"},
 ]
 # mysql-9.7.4-darwin-arm64.tar.gz / postgresql-17.12-linux-x86_64.tar.gz / mongosh-2.14.3-darwin-x86_64.tar.gz
-NAME = re.compile(r"^(?P<tool>mysql|postgresql|mongodb|mongosh)-(?P<version>\d+\.\d+(?:\.\d+)?)"
+NAME = re.compile(r"^(?P<tool>mysql|postgresql|mongodb|mongosh)-(?P<version>\d+\.\d+(?:\.\d+){0,2})"
                   r"-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
 # The Windows key every engine has besides TARGETS' (Devid D-066), built by scripts/windows-db.py.
 WINDOWS = "windows-x86_64"
@@ -162,15 +163,41 @@ def mysql_url(version, os_name, arch):
 
 
 def mysql_newer(version, os_name, arch, probe=exists, look_ahead=4):
-    """The newest patch release after <version> that Oracle's CDN serves for one platform, or None.
-    Oracle publishes no machine-readable release list, so the next few patch numbers are probed."""
-    major, minor, patch = vtuple(version)
-    newest = None
+    """The newest release after <version> that Oracle's CDN serves for one platform, or None.
+    Oracle publishes no machine-readable release list, so the next few patch numbers are probed, and
+    hotfix releases with them: Oracle re-released 8.4.13 and 9.7.4 as 8.4.13.1 and 9.7.4.1 (2026-11),
+    which a probe of patch numbers alone never saw."""
+    parts = vtuple(version)
+    major, minor, patch = parts[:3]
+    hotfix = parts[3] if len(parts) > 3 else 0
+    candidates = [f"{major}.{minor}.{patch}.{h}" for h in range(hotfix + 1, hotfix + 3)]
     for p in range(patch + 1, patch + 1 + look_ahead):
-        candidate = f"{major}.{minor}.{p}"
-        if probe(mysql_url(candidate, os_name, arch)):
+        candidates += [f"{major}.{minor}.{p}", f"{major}.{minor}.{p}.1"]
+    newest = None
+    for candidate in candidates:
+        if probe(mysql_url(candidate, os_name, arch)) and (newest is None or vtuple(candidate) > vtuple(newest)):
             newest = candidate
     return newest
+
+
+def digests(p):
+    """The SHA-256 and MD5 of every MySQL archive db/versions.json lists without a SHA-256, downloaded
+    from Oracle's CDN: the SHA-256 to pin, the MD5 to compare with Oracle's download page first."""
+    lines = []
+    for s, builds in p["mysql"].items():
+        for os_arch, b in builds.items():
+            if b.get("sha256"):
+                continue
+            os_name, arch = os_arch.split("-", 1)
+            url = mysql_url(b["version"], os_name, arch)
+            sha, md5 = hashlib.sha256(), hashlib.md5()
+            req = urllib.request.Request(url, headers={"User-Agent": "devid-binaries"})
+            with urllib.request.urlopen(req, timeout=600) as r:
+                for chunk in iter(lambda: r.read(1 << 20), b""):
+                    sha.update(chunk)
+                    md5.update(chunk)
+            lines.append(f"- mysql {s} {os_arch} {b['version']}: sha256 `{sha.hexdigest()}`, md5 `{md5.hexdigest()}` ({url})")
+    return "\n".join(lines or ["- every MySQL archive is pinned"]) + "\n"
 
 
 def check():
@@ -294,7 +321,7 @@ def self_test():
     for s, builds in p["mysql"].items():
         assert set(builds) == {"darwin-x86_64", "darwin-arm64", "linux-x86_64", WINDOWS}, s
         for b in builds.values():
-            assert series_of("mysql", b["version"]) == s and re.fullmatch(r"[0-9a-f]{64}", b["sha256"]), b
+            assert series_of("mysql", b["version"]) == s and re.fullmatch(r"[0-9a-f]{64}", b.get("sha256", "")), b
     for engine in ("postgresql", "mongodb"):
         for s, v in p[engine].items():
             assert series_of(engine, v) == s, (engine, s, v)
@@ -313,6 +340,10 @@ def self_test():
     assert mysql_newer("9.7.4", "darwin", "arm64", probe=lambda u: "9.7.5-macos15-arm64" in u or "9.7.7-" in u) == "9.7.7"
     assert mysql_newer("9.7.4", "darwin", "x86_64", probe=lambda u: "9.7.5-macos15-arm64" in u) is None
     assert mysql_newer("9.7.4", "linux", "x86_64", probe=lambda u: False) is None
+    assert mysql_newer("8.4.13", "linux", "x86_64", probe=lambda u: "/mysql-8.4.13.1-" in u) == "8.4.13.1"
+    assert mysql_newer("8.4.13.1", "windows", "x86_64", probe=lambda u: "/mysql-8.4.14-" in u or "/mysql-8.4.13.1-" in u) == "8.4.14"
+    assert NAME.match("mysql-8.4.13.1-linux-x86_64.tar.gz")["version"] == "8.4.13.1"
+    assert series_of("mysql", "8.4.13.1") == "8.4" and vtuple("8.4.13.1") > vtuple("8.4.13")
 
     def dl(target, edition, arch, h="a" * 64):
         return {"target": target, "edition": edition, "arch": arch,
@@ -423,6 +454,12 @@ def main():
         pathlib.Path(a.dist, "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         pathlib.Path(a.dist, "checksums.txt").write_text(sums)
         print(json.dumps(manifest, indent=2))
+    elif args == ["digests"]:
+        report = digests(p)
+        print(report, end="")
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                f.write("## MySQL archives to pin\n\n" + report)
     elif args == ["check"]:
         report = check()
         print(report, end="")
