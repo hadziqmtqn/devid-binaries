@@ -235,7 +235,8 @@ def mysql_smoke(archive, version):
         server.kill()
         fail(f"mysqld did not answer:\n{tail(log)}")
     r = run([bin_ / "mysql.exe", "--no-defaults", "-h127.0.0.1", f"-P{port}", "-uroot", "-N", "-e", "SELECT VERSION()"])
-    if version not in r.stdout:
+    # A hotfix re-release such as 8.4.13.1 may still call itself 8.4.13.
+    if ".".join(version.split(".")[:3]) not in r.stdout:
         server.kill()
         fail(f"mysql.exe: {r.stdout}{r.stderr}")
     run([*admin, "shutdown"], timeout=120)

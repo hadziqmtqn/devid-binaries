@@ -6,16 +6,13 @@
         "sha256": "90e8aea10698d01b978f0179e72e8d5e2cbe9f9bd5771e88b0b75d7c82244d3f"
       },
       "darwin-arm64": {
-        "version": "8.4.13",
-        "sha256": "f324f8950e24d4147470bbc6a6ef0b90ef93b91d3fc74154b3d2ba085b44912a"
+        "version": "8.4.13.1"
       },
       "linux-x86_64": {
-        "version": "8.4.13",
-        "sha256": "5dfbb764f731df40ef9e4f5d69aed32bdac8ba1af20bd96b7d40a942d83d4ed2"
+        "version": "8.4.13.1"
       },
       "windows-x86_64": {
-        "version": "8.4.13",
-        "sha256": "e9cd98b1d23f122987b1afca26ad942efec5891481103d48ae3cde237fa3ea54"
+        "version": "8.4.13.1"
       }
     },
     "9.7": {
@@ -24,16 +21,13 @@
         "sha256": "4d5e110fe4e8fc87d6a4c30355096914be2606687cb5818a353190764302c26a"
       },
       "darwin-arm64": {
-        "version": "9.7.4",
-        "sha256": "abf378ff27753325c908d687a3060f025c58b6530eda53ff4a0c6fc5ff3d7716"
+        "version": "9.7.4.1"
       },
       "linux-x86_64": {
-        "version": "9.7.4",
-        "sha256": "1b022d85e2901e85d6f4df5482a03b036b5b2cf55ad786c9a788f805c6687665"
+        "version": "9.7.4.1"
       },
       "windows-x86_64": {
-        "version": "9.7.4",
-        "sha256": "641bdaf01004927194c561b956f14f915a3166c9b0f9b1b5464ae63152bf4b96"
+        "version": "9.7.4.1"
       }
     }
   },
