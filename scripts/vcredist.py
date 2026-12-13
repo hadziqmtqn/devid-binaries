@@ -134,8 +134,12 @@ def microsoft_signed(path):
         f"$s = Get-AuthenticodeSignature -LiteralPath '{path}'; "
         "if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'O=Microsoft Corporation') { 'ok' } else { $s.Status }"
     )
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True).stdout.strip()
-    return out == "ok", out
+    # Windows PowerShell started from pwsh 7 (Actions' default shell) inherits pwsh's PSModulePath and
+    # then cannot load its own Microsoft.PowerShell.Security, which has Get-AuthenticodeSignature.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, env=env)
+    out = r.stdout.strip()
+    return out == "ok", out or r.stderr.strip()[-300:]
 
 
 def fetch(work):
