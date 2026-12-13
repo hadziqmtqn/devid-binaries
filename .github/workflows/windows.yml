@@ -4,7 +4,9 @@ name: Windows runtime
 # Windows runner before they are packed (scripts/windows-runtime.py):
 # - PHP 8.3 to 8.6 from the PHP project's own NTS builds, with redis, Xdebug and pcov, and the
 #   catalog's DLLs that exist for each version;
-# - nginx.org's Windows build of the nginx version the other platforms build.
+# - nginx.org's Windows build of the nginx version the other platforms build;
+# - beside the programs, the Visual C++ runtime DLLs they import, from Microsoft's redistributable
+#   (scripts/vcredist.py), since a fresh Windows 11 has none.
 # "Build and release" calls it, so a release carries these next to the macOS and Linux builds. A pull
 # request that changes these scripts runs it too, adds Caddy's and Mailpit's Windows mirrors, writes
 # a manifest of the lot, and publishes nothing.
@@ -14,6 +16,7 @@ on:
   pull_request:
     paths:
       - scripts/windows-runtime.py
+      - scripts/vcredist.py
       - scripts/manifest.py
       - scripts/mirror-caddy.sh
       - scripts/mirror-mailpit.sh
@@ -73,6 +76,7 @@ jobs:
           OS=windows ARCH=x86_64 scripts/mirror-caddy.sh
           OS=windows ARCH=x86_64 scripts/mirror-mailpit.sh
           python3 scripts/manifest.py --self-test
+          python3 scripts/vcredist.py --self-test
           python3 scripts/manifest.py --tag windows-check --dist dist --repo "${{ github.repository }}"
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json

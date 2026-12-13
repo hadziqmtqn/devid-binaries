@@ -20,6 +20,9 @@ Sources:
   bin\\mongod.exe, as elsewhere.
 - mongosh: the win32-x64 zip, checked against the SHA-256 GitHub records for the release asset.
 
+Each archive carries the Visual C++ runtime DLLs its programs import, beside them
+(scripts/vcredist.py), since a fresh Windows 11 has none and the runner's System32 would hide that.
+
 A pin that db/versions.json lacks stops the job after its smoke test, with the digest to review
 and pin; the archive is not written.
 
@@ -46,6 +49,7 @@ from datetime import datetime, timezone
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import db  # noqa: E402  (db.py: pins and MongoDB's full.json)
+import vcredist  # noqa: E402  (the Visual C++ runtime beside the programs)
 
 WORK = pathlib.Path(os.environ.get("WORK", ROOT / "work")) / "windows-db"
 DIST = pathlib.Path(os.environ.get("DIST", ROOT / "dist"))
@@ -212,7 +216,9 @@ def mysql(series):
     # Oracle's download page shows only an MD5: a reviewer compares this one with it.
     md5 = sha256_file(zp, "md5")
     say(f"{name}: MD5 {md5} (compare with Oracle's download page)")
-    buildinfo(stage, [f"mysql {version}", f"source {url} (official build, not modified; trimmed)", f"sha256 {digest}", f"md5 {md5}"])
+    vc = vcredist.bundle(stage, WORK)
+    vcredist.check(stage)
+    buildinfo(stage, [f"mysql {version}", f"source {url} (official build, not modified; trimmed)", f"sha256 {digest}", f"md5 {md5}", *vc])
     archive = pack(stage, out)
     mysql_smoke(archive, version)
     pinned_or_stop(archive)
@@ -281,7 +287,9 @@ def postgresql(series):
         shutil.copy2(copyright_, stage / "LICENSES" / "postgresql.txt")
     for f in stage.rglob("*.pdb"):
         f.unlink()
-    buildinfo(stage, [f"postgresql {version}", f"source {url} (EDB's binaries zip, not modified; trimmed)", f"edb_build {build}", f"sha256 {digest}"])
+    vc = vcredist.bundle(stage, WORK)
+    vcredist.check(stage)
+    buildinfo(stage, [f"postgresql {version}", f"source {url} (EDB's binaries zip, not modified; trimmed)", f"edb_build {build}", f"sha256 {digest}", *vc])
     archive = pack(stage, out)
     postgresql_smoke(archive, version)
     pinned_or_stop(archive)
@@ -335,7 +343,9 @@ def mongosh_archive():
     for f in src.iterdir():
         if f.is_file() and any(k in f.name.upper() for k in ("LICENSE", "THIRD_PARTY", "NOTICE")):
             shutil.copy2(f, stage / "LICENSES" / f"mongosh-{f.name}")
-    buildinfo(stage, [f"mongosh {version}", f"source {url} (official build, not modified)", f"sha256 {digest}"])
+    vc = vcredist.bundle(stage, WORK)
+    vcredist.check(stage)
+    buildinfo(stage, [f"mongosh {version}", f"source {url} (official build, not modified)", f"sha256 {digest}", *vc])
     archive = pack(stage, out)
     r = run([unpacked(archive) / "bin" / "mongosh.exe", "--version"], timeout=60)
     if version not in r.stdout:
@@ -360,7 +370,9 @@ def mongodb(series):
     for f in ("MPL-2", "THIRD-PARTY-NOTICES", "README"):
         if (src / f).exists():
             shutil.copy2(src / f, stage / "LICENSES" / f"mongodb-{f}.txt")
-    buildinfo(stage, [f"mongodb {version}", f"source {url} (official Community build, not modified; mongod.exe)", f"sha256 {digest}"])
+    vc = vcredist.bundle(stage, WORK)
+    vcredist.check(stage)
+    buildinfo(stage, [f"mongodb {version}", f"source {url} (official Community build, not modified; mongod.exe)", f"sha256 {digest}", *vc])
     archive = pack(stage, out)
     mongodb_smoke(archive, version)
 

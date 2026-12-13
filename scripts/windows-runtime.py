@@ -15,6 +15,8 @@ Xdebug and the catalog work (Devid phase-17.md, "W1 results"). The archive root 
 files (php.exe, php-cgi.exe, php8.dll, ext\\, the libraries they load), plus:
 - ext\\php_redis.dll: redis is compiled into the macOS and Linux builds, and is a PECL DLL here;
 - modules\\php_xdebug.dll and modules\\php_pcov.dll, as modules/*.so are elsewhere;
+- the Visual C++ runtime's DLLs beside php.exe (scripts/vcredist.py): the ones PHP imports, and
+  vcomp140.dll, which imagick's DLLs load from the program's folder; a fresh Windows 11 has none;
 - LICENSES\\ and BUILDINFO.
 There is no php-fpm on Windows; Devid runs php-cgi.exe (D-066).
 
@@ -42,6 +44,8 @@ import tarfile
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
+
+import vcredist
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORK = pathlib.Path(os.environ.get("WORK", ROOT / "work")) / "windows"
@@ -257,6 +261,11 @@ def build_php(series):
     else:
         info.append(f"pcov none: no DLL for PHP {series} on downloads.php.net yet")
 
+    # The Visual C++ runtime beside php.exe, then a check that no import needs the system's.
+    # vcomp140 (OpenMP) is for the catalog's imagick, whose DLLs load it from php.exe's folder.
+    info += vcredist.bundle(stage, WORK, also=("vcomp140.dll",))
+    vcredist.check(stage)
+
     # Checks: php-cgi runs; every extension Devid's PHP has elsewhere loads; Xdebug and pcov load.
     env = php_env(stage)
     out = run([stage / "php-cgi.exe", "-v"], env=env).stdout
@@ -364,7 +373,9 @@ def build_catalog(series, php, version, api):
                     dlls.append(other.name)
             license_files(folder, stage, name)
             source = url
-        # Load it, and run the recipe's smoke test, with its DLLs on PATH.
+        # Every import resolves to this archive, PHP's folder or Windows, as Devid loads it (its
+        # folder on PATH); then load it, and run the recipe's smoke test, with its DLLs on PATH.
+        vcredist.check(stage, search=[php])
         file = f"php_{name}.dll"
         load_env = {**env, "PATH": f"{stage};{env['PATH']}"}
         directive = "zend_extension" if r["type"] == "zend_extension" else "extension"
@@ -406,12 +417,14 @@ def build_nginx():
     for f in ("docs/LICENSE", "docs/PCRE.LICENCE", "docs/OpenSSL.LICENSE", "docs/zlib.LICENSE"):
         if (stage / f).exists():
             shutil.copy2(stage / f, stage / "LICENSES" / f"nginx-{pathlib.Path(f).name}")
+    info = vcredist.bundle(stage, WORK)
     if os.name == "nt":
+        vcredist.check(stage)
         out = run([stage / "nginx.exe", "-V"], check=False)
         if f"nginx/{version}" not in out.stdout + out.stderr:
             sys.exit(f"FAIL: nginx -V: {out.stdout}{out.stderr}")
         say(f"ok: nginx {version} runs")
-    buildinfo(stage, [f"nginx {version}", f"os {OS}", f"arch {ARCH}", f"source {url} (official build, not modified)", f"sha256 {digest}"])
+    buildinfo(stage, [f"nginx {version}", f"os {OS}", f"arch {ARCH}", f"source {url} (official build, not modified)", f"sha256 {digest}", *info])
     pack(stage, name)
 
 
