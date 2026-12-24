@@ -74,6 +74,20 @@ case "$ENGINE" in
        INSERT INTO t (s) VALUES ('ok');
        SELECT current_setting('server_version') || ' ' || current_setting('ssl_library') || ' ' || s || ' ' || length(digest('x', 'sha256')) FROM t;")" ||
       fail "query"
+    # Linux: an interactive psql finds the terminal in the system's terminfo, not only in the build
+    # machine's. It sets up its line editor (libedit, linked in) only on a terminal, hence script(1).
+    # A TERM that no system has must bring libedit's warning, so the check cannot pass without it.
+    if [ "$(uname -s)" = Linux ]; then
+      line_editor() {
+        env -u TERMINFO -u TERMINFO_DIRS -u TERMCAP HOME="$T" SHELL=/bin/sh TERM="$1" \
+          timeout 30 script -qec "'$D/bin/psql' -X -q -h 127.0.0.1 -p $PORT -U postgres" /dev/null <<<'\q' 2>&1 || true
+      }
+      said="$(line_editor devid-no-such-terminal)"
+      grep -q 'dumb terminal' <<<"$said" || fail "psql took an unknown TERM without a warning: ${said:-(no output)}"
+      said="$(line_editor xterm-256color)"
+      grep -q 'postgres=#' <<<"$said" || fail "psql gave no prompt on a terminal: ${said:-(no output)}"
+      ! grep -q 'dumb terminal' <<<"$said" || fail "psql with TERM=xterm-256color: $said"
+    fi
     "$D/bin/pg_dump" -h 127.0.0.1 -p "$PORT" -U postgres postgres > /dev/null || fail "pg_dump"
     "$D/bin/pg_ctl" -D "$T/data" stop -m fast > /dev/null || fail "pg_ctl stop"
     ;;
