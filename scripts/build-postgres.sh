@@ -9,9 +9,9 @@
 # OpenSSL 3.5 is built here and linked statically, without atexit, its thread pool and QUIC: libpq
 # refuses to link a library that can call exit() or pthread_exit(). macOS uses its own zlib and
 # libedit (/usr/lib). Linux builds with static-php-cli's zig toolchain for glibc 2.17, as PHP does,
-# with zlib, libedit and ncurses from static-php-cli, so the archive needs only glibc. No ICU (the
-# libc and builtin collation providers remain), no uuid-ossp (gen_random_uuid() is built in), no
-# LLVM JIT.
+# with zlib and libedit from static-php-cli and an ncurses built here (build_ncurses), so the archive
+# needs only glibc. No ICU (the libc and builtin collation providers remain), no uuid-ossp
+# (gen_random_uuid() is built in), no LLVM JIT.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,6 +45,32 @@ build_openssl() {
   )
 }
 
+# Static ncurses for libedit on Linux, which psql edits its lines with, built once per version.
+# static-php-cli's own looks for terminfo only in its build root, which is on no user's machine, so
+# psql said "Cannot read termcap database; using dumb terminal settings." This one reads the
+# directories of Debian, Ubuntu, Fedora and Arch, as db-linux-libs.sh's does for the mysql client.
+read -r NCURSES_VER NCURSES_URL NCURSES_SHA <<<"$(python3 "$ROOT/scripts/db.py" source ncurses)"
+NCURSES="$WORK/postgresql/deps-ncurses-$NCURSES_VER-$OS-$ARCH"
+build_ncurses() {
+  [ -f "$NCURSES/lib/libncurses.a" ] && return 0
+  (
+    cd "$SRC_DIR"
+    [ -f "ncurses-$NCURSES_VER.tar.gz" ] || curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "ncurses-$NCURSES_VER.tar.gz" "$NCURSES_URL"
+    echo "$NCURSES_SHA  ncurses-$NCURSES_VER.tar.gz" | shasum -a 256 -c -
+    rm -rf "ncurses-$NCURSES_VER" && tar xzf "ncurses-$NCURSES_VER.tar.gz" && cd "ncurses-$NCURSES_VER"
+    ./configure --quiet CC="$CC" CFLAGS="-O2 -fPIC" --with-normal --without-shared --without-debug \
+      --without-cxx --without-cxx-binding --without-ada --without-progs --without-tests --without-manpages \
+      --without-pkg-config --disable-db-install --disable-widec \
+      --with-terminfo-dirs=/etc/terminfo:/lib/terminfo:/usr/share/terminfo:/usr/lib/terminfo \
+      --with-default-terminfo-dir=/usr/share/terminfo > ../ncurses-configure.log
+    { make -C include && make -j"$JOBS" -C ncurses libs; } > ../ncurses-make.log 2>&1 ||
+      { tail -30 ../ncurses-make.log >&2; exit 1; }
+    mkdir -p "$NCURSES/lib"
+    cp COPYING "$NCURSES/LICENSE.txt"
+    cp lib/libncurses.a "$NCURSES/lib/"
+  )
+}
+
 if [ "$OS" = darwin ]; then
   export SDKROOT="$(xcrun --show-sdk-path)"
   export MACOSX_DEPLOYMENT_TARGET=12.0
@@ -70,12 +96,12 @@ EOF
   chmod +x "$WORK/postgresql/zigcc"
   CC="$WORK/postgresql/zigcc"
   build_openssl linux-x86_64 /usr/lib/ssl   # Debian's and Ubuntu's OpenSSL directory
+  build_ncurses
   # -s: zig cc emits DWARF by default (postgres was 64 MB); the linker drops it and the static
   # symbol table, and keeps the dynamic symbols that modules bind to.
-  CPPFLAGS="-I$DEPS/include -I$BR/include" LDFLAGS="-L$DEPS/lib -L$BR/lib -s"
-  # Static archives: libedit needs ncurses' terminfo, which static-php-cli may build wide or not.
-  ncurses=ncurses; [ -f "$BR/lib/libncursesw.a" ] && ncurses=ncursesw
-  EXTRA=(--with-libedit-preferred LIBS="-l$ncurses")
+  # $NCURSES before $BR, which has static-php-cli's libncurses.a too (its libedit depends on it).
+  CPPFLAGS="-I$DEPS/include -I$BR/include" LDFLAGS="-L$DEPS/lib -L$NCURSES/lib -L$BR/lib -s"
+  EXTRA=(--with-libedit-preferred LIBS=-lncurses)   # static archives: libedit needs ncurses' terminfo
 fi
 
 cd "$SRC_DIR"
@@ -159,6 +185,7 @@ else
       { echo "FAIL: $b does not run on a Nehalem CPU: $out" >&2; exit 1; }
   done
   (cd "$WORK" && ./spc dump-license --for-libs=zlib,libedit,ncurses --without-php --dump-dir="$STAGE/LICENSES/libs")
+  cp "$NCURSES/LICENSE.txt" "$STAGE/LICENSES/libs/lib_ncurses_0.txt"   # the ncurses that is linked
   min="glibc_min $GLIBC_MIN ($SPC_TARGET, zig $("$zig" version))" host="$(. /etc/os-release && echo "$PRETTY_NAME")"
 fi
 
@@ -173,6 +200,7 @@ grep -q "(PostgreSQL) $VER" <<<"$info" || { echo "FAIL: postgres --version: $inf
   echo "sha256 $SHA"
   echo "configure $("$STAGE/bin/pg_config" --configure | sed "s|$WORK|<work>|g")"
   echo "openssl $OSSL_VER (static)"
+  [ "$OS" = darwin ] || echo "ncurses $NCURSES_VER (static)"
   echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ) on $host"
 } > "$STAGE/BUILDINFO"
 
