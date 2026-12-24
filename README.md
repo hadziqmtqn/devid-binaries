@@ -129,7 +129,7 @@ MySQL, PostgreSQL and MongoDB for every platform Devid supports (Devid D-058). *
   - Oracle stopped building MySQL for Intel Macs after 8.4.11 and 9.7.4, so MySQL is pinned per platform in `db/versions.json`: Intel Macs keep their last build while the others move on. Each `arch` entry in the manifest has its own `version`.
   - On Linux (Ubuntu 22.04 and later, Debian 12 and later, Arch):
     - **MySQL** is Oracle's build for glibc 2.28. `scripts/db-linux-libs.sh` builds libaio and libnuma (for mysqld; Ubuntu 24.04 has libaio only as `libaio.so.1t64`) and ncurses 6 (for the `mysql` client; Arch has only `libncursesw`) into `lib/private`, where the binaries' runpath looks first.
-    - **PostgreSQL** is built with static-php-cli's zig toolchain for glibc 2.17 and needs only glibc.
+    - **PostgreSQL** is built with static-php-cli's zig toolchain for glibc 2.17 and needs only glibc. `psql`'s line editor is libedit with an ncurses built here, which reads the system's terminfo; static-php-cli's ncurses reads only its own build directory.
     - **MongoDB** is its Ubuntu 22.04 build. It links OpenSSL 3, which Arch replaced with OpenSSL 4, so the archive carries OpenSSL 3.5's `libssl.so.3` and `libcrypto.so.3` in `lib/`: **run `mongod` with `LD_LIBRARY_PATH=<archive>/lib`**. libcurl 4 comes from the system, and the CPU needs AVX.
     - The bundled libraries are built with zig for glibc 2.17 and need only glibc.
   - On Windows x86_64 (Devid D-066, which no Devid release reads yet), `scripts/windows-db.py` mirrors each engine's own Windows build on a Windows runner:
