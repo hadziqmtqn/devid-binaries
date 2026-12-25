@@ -105,6 +105,18 @@ if [ "${REUSE_PHP:-}" = 1 ] && [ -x buildroot/bin/php ] && [ -x buildroot/bin/ph
   echo "The build root holds PHP $FULL, not $PHP_VER: building it"
 fi
 
+# readline's line editor is libedit, which looks terminals up with ncurses. spc's ncurses knows only
+# the build root's terminfo directory, which is on no user's machine, so `php -a` said "Cannot read
+# termcap database; using dumb terminal settings." This one reads the system's: the directories of
+# macOS, Debian, Ubuntu, Fedora and Arch. spc has no setting for a library's configure flags, but
+# ncurses' configure also takes each option from a variable of its name. No db install: it would
+# write to /usr/share/terminfo.
+export with_terminfo_dirs=/etc/terminfo:/lib/terminfo:/usr/share/terminfo:/usr/lib/terminfo
+export with_default_terminfo_dir=/usr/share/terminfo enable_db_install=no
+# spc skips a library that is already in the build root, and the release cache restores old build
+# roots: remove an ncurses without these directories, so that spc builds it again.
+grep -qaF "$with_terminfo_dirs" buildroot/lib/libncurses.a 2>/dev/null || rm -f buildroot/lib/libncurses.a
+
 custom=()
 for u in "${CUSTOM_URLS[@]}"; do custom+=(--custom-url="$u"); done
 ./spc download --with-php="$PHP_VER" --for-extensions="$EXT,$SHARED" \
@@ -157,6 +169,22 @@ done
 modules="$("$STAGE/php" -n -m)"
 for ext in pdo_pgsql pdo_sqlite intl gd redis sodium zip bcmath mysqli readline soap; do
   grep -qx "$ext" <<<"$modules" || { echo "FAIL: missing extension $ext" >&2; exit 1; }
+done
+# readline finds the terminal in the system's terminfo (see with_terminfo_dirs). libedit warns about
+# the terminal even without one. A TERM that no system has must bring its other warning, so the check
+# cannot pass without reaching libedit. Nor may a binary look in the build root: only this machine has it.
+line_editor() {
+  env -u TERMINFO -u TERMINFO_DIRS -u TERMCAP TERM="$1" \
+    "$STAGE/php" -n -r 'readline_add_history("x");' </dev/null 2>&1
+}
+said="$(line_editor devid-no-such-terminal)"
+grep -q 'No entry for terminal type' <<<"$said" ||
+  { echo "FAIL: readline with an unknown TERM did not say so: ${said:-(no output)}" >&2; exit 1; }
+said="$(line_editor xterm-256color)"
+[ -z "$said" ] || { echo "FAIL: readline with TERM=xterm-256color: $said" >&2; exit 1; }
+for bin in php php-fpm; do
+  ! grep -qaF buildroot/share/terminfo "$STAGE/$bin" ||
+    { echo "FAIL: $bin looks for terminfo in the build root" >&2; exit 1; }
 done
 
 if [ "$OS" = darwin ]; then

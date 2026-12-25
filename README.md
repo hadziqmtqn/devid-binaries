@@ -152,7 +152,7 @@ MySQL, PostgreSQL and MongoDB for every platform Devid supports (Devid D-058). *
 - `scripts/mirror-mysql.sh`, `scripts/mirror-mongodb.sh`, `scripts/mirror-mongosh.sh` and `scripts/build-postgres.sh` make the database archives, and `scripts/db.py` their manifest (see [Database servers](#database-servers)).
 - `.github/workflows/release.yml` builds on GitHub's `macos-15-intel` (x86_64), `macos-15` (arm64) and `ubuntu-24.04` (Linux x86_64) runners and publishes the release.
 
-Every build fails if a binary links anything from `/usr/local` or `/opt/homebrew` (Homebrew), if Xdebug does not load, or if a required extension is missing. Every extension build also fails if:
+Every build fails if a binary links anything from `/usr/local` or `/opt/homebrew` (Homebrew), if Xdebug does not load, if a required extension is missing, or if PHP's readline does not find `xterm-256color` in the system's terminfo. Every extension build also fails if:
 - the `.so` links a library outside `/usr/lib` and `/System`, or keeps an rpath into the build machine;
 - one of its undefined symbols is in neither PHP's binary nor a linked system library;
 - it does not load in `php` and `php-fpm`, with and without Xdebug;
