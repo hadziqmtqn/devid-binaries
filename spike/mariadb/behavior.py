@@ -242,13 +242,15 @@ def bootstrap():
         check("its server stops cleanly", ok, f"{took:.2f} s")
 
 
-def early_stop(rounds=15):
+def early_stop(rounds=30):
     """SIGTERM as soon as the port answers, against SIGTERM once a client has signed in."""
     if WIN:
         return
-    for when in ("the port answers", "a client got an answer"):
-        s = Server(ROOT, "early" + when[2:6].strip())
-        s.init()
+    for i, when in enumerate(("the port answers", "a client got an answer")):
+        s = Server(ROOT, f"early{i}")
+        rc, out, err = s.init()
+        if rc:
+            return check("early stop: install-db", False, out + err)
         hung, first = 0, ""
         for _ in range(rounds):
             if not s.start(*s.devid()):
@@ -256,11 +258,11 @@ def early_stop(rounds=15):
             if when.startswith("a client"):
                 while run([s.bin("admin"), "--no-defaults", "-uroot", *s.target(), "ping"])[0] != 0:
                     time.sleep(0.02)
-            ok, took = s.stop("signal", 8)
+            ok, took = s.stop("signal", 5)
             if not ok:
                 hung += 1
                 first = first or f"exit {s.proc.returncode} after {took:.1f} s; the log ends: " + " / ".join(l[20:] for l in s.tail(3).splitlines())
-        info(f"SIGTERM as soon as {when}", f"{hung} of {rounds} did not stop cleanly within 8 s. {first}")
+        info(f"SIGTERM as soon as {when}", f"{hung} of {rounds} did not stop cleanly within 5 s. {first}")
 
 
 def shared_tmpdir():
