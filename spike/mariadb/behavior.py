@@ -87,6 +87,9 @@ class Server:
     def __init__(self, root, name, engine="mariadb"):
         self.root, self.name, self.engine = root, name, engine
         self.data, self.log, self.sock, self.port, self.proc = T / "d" / name, T / f"{name}.log", T / f"{name}.sock", port(), None
+        # A folder for temporary files of its own: a MariaDB that starts deletes every #sql* file in it.
+        self.tmp = T / "t" / name
+        self.tmp.mkdir(parents=True)
 
     def bin(self, prog):
         names = {"server": ("mariadbd", "mysqld"), "client": ("mariadb", "mysql"), "admin": ("mariadb-admin", "mysqladmin"), "dump": ("mariadb-dump", "mysqldump")}
@@ -98,11 +101,11 @@ class Server:
         if self.engine == "mysql":
             r = run([self.bin("server"), "--no-defaults", "--initialize-insecure", f"--basedir={self.root}", f"--datadir={self.data}", f"--log-error={self.log}"])
         elif WIN:
-            r = run([self.root / "bin/mariadb-install-db.exe", f"--datadir={self.data}", *extra])
+            r = run([self.root / "bin/mariadb-install-db.exe", f"--datadir={self.data}", *extra], env={**os.environ, "TMP": str(self.tmp), "TEMP": str(self.tmp)})
         else:
             script = self.root / "scripts/mariadb-install-db"
             args = [] if plain else ["--auth-root-authentication-method=normal", "--skip-test-db"]
-            r = run([script, "--no-defaults", f"--basedir={self.root}", f"--datadir={self.data}", *args, *extra], cwd=T)
+            r = run([script, "--no-defaults", f"--basedir={self.root}", f"--datadir={self.data}", f"--tmpdir={self.tmp}", *args, *extra], cwd=T)
         self.took = time.monotonic() - t
         return r
 
@@ -112,7 +115,7 @@ class Server:
 
     def start(self, *args):
         base = [self.bin("server"), "--no-defaults", f"--basedir={self.root}", f"--datadir={self.data}", f"--port={self.port}", f"--socket={self.sock}",
-                f"--log-error={self.log}", f"--pid-file={T / (self.name + '.pid')}", *args]
+                f"--log-error={self.log}", f"--pid-file={T / (self.name + '.pid')}", f"--tmpdir={self.tmp}", *args]
         t = time.monotonic()
         self.proc = subprocess.Popen([str(b) for b in base], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NOWIN)
         while time.monotonic() - t < 60:
@@ -224,7 +227,7 @@ def bootstrap():
     text = "create database if not exists mysql;\nuse mysql;\nSET @auth_root_socket=NULL;\n" + "".join((share / f"{f}.sql").read_text(encoding="utf-8") + "\n" for f in files)
     text = "".join(l for l in text.splitlines(True) if "@current_hostname" not in l) + "-- end."
     t = time.monotonic()
-    rc, out, err = run([s.bin("server"), "--no-defaults", "--bootstrap", f"--basedir={s.root}", f"--datadir={s.data}", f"--lc-messages-dir={share}", "--log-warnings=0",
+    rc, out, err = run([s.bin("server"), "--no-defaults", "--bootstrap", f"--basedir={s.root}", f"--datadir={s.data}", f"--lc-messages-dir={share}", f"--tmpdir={s.tmp}", "--log-warnings=0",
                         "--enforce-storage-engine=", "--max-allowed-packet=8M", "--net-buffer-length=16K"], text)
     if not check("setup by mariadbd --bootstrap, in folders with a space", rc == 0, f"{time.monotonic() - t:.1f} s {(out + err)[-700:] if rc else err[:300]}"):
         return
@@ -237,6 +240,26 @@ def bootstrap():
         info("mariadb-upgrade --check-if-upgrade-is-needed after bootstrap", f"exit {rc} {(out + err).strip()[-200:]}")
         ok, took = s.stop("admin")
         check("its server stops cleanly", ok, f"{took:.2f} s")
+
+
+def shared_tmpdir():
+    """What a starting server does to the temporary tables of another one with the same tmpdir."""
+    a, b = Server(ROOT, "tmpa"), Server(ROOT, "tmpb")
+    b.tmp = a.tmp
+    a.init(); b.init()
+    if not check("two servers for the tmpdir question", a.start(*a.devid())):
+        return
+    client = subprocess.Popen([str(a.bin("client")), "--no-defaults", "-uroot", *a.target(), "-N", "--unbuffered", "--force"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, **NOWIN)
+    client.stdin.write("CREATE TEMPORARY TABLE test_t (i INT) ENGINE=Aria;\n".replace("test_t", "mysql.tt") + "INSERT INTO mysql.tt VALUES (1);\nSELECT 'made';\n"); client.stdin.flush()
+    client.stdout.readline()
+    before = sorted(p.name for p in a.tmp.iterdir() if p.name.startswith("#sql"))
+    b.start(*b.devid())
+    after = sorted(p.name for p in a.tmp.iterdir() if p.name.startswith("#sql"))
+    client.stdin.write("FLUSH TABLES;\nSELECT COUNT(*) FROM mysql.tt;\nDROP TEMPORARY TABLE mysql.tt;\n"); client.stdin.close()
+    said = client.stdout.read().strip()
+    info("a second server started with the same tmpdir", f"the first one's temporary files before: {len(before)}, after: {len(after)}; its client then: {said[:200]!r}")
+    a.stop("kill"); b.stop("kill")
 
 
 def memory_at_idle(mysql_root):
@@ -458,7 +481,7 @@ try:
         if not QUICK:
             php, mysql_root = ex.submit(get_php), ex.submit(get_mysql)
             app = ex.submit(get_app, php)
-        jobs = [ex.submit(part, f) for f in (setup_variants, bootstrap, lambda: main_server(main, first, app, php, mysql_root), lambda: memory_at_idle(mysql_root))]
+        jobs = [ex.submit(part, f) for f in (setup_variants, bootstrap, shared_tmpdir, lambda: main_server(main, first, app, php, mysql_root), lambda: memory_at_idle(mysql_root))]
         cf.wait(jobs)
 finally:
     if BAD and (T / "main.log").exists():
