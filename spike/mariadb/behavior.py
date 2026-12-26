@@ -149,7 +149,7 @@ class Server:
         rc, out, err = self.sql(text, **kw)
         return out.strip() if rc == 0 else f"ERROR {err.strip()}"
 
-    def stop(self, how="signal"):
+    def stop(self, how="signal", wait=60):
         t = time.monotonic()
         if how == "admin" or (WIN and how == "signal"):
             run([self.bin("admin"), "--no-defaults", "-uroot", *self.target(), "shutdown"])
@@ -165,11 +165,11 @@ class Server:
         else:
             self.proc.send_signal(signal.SIGTERM)
         try:
-            self.proc.wait(60)
+            self.proc.wait(wait)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
-            return False, 60.0
+            return False, float(wait)
         took = time.monotonic() - t
         return how == "kill" or (self.proc.returncode == 0 and "Shutdown complete" in self.tail(6)), took
 
@@ -240,6 +240,27 @@ def bootstrap():
         info("mariadb-upgrade --check-if-upgrade-is-needed after bootstrap", f"exit {rc} {(out + err).strip()[-200:]}")
         ok, took = s.stop("admin")
         check("its server stops cleanly", ok, f"{took:.2f} s")
+
+
+def early_stop(rounds=15):
+    """SIGTERM as soon as the port answers, against SIGTERM once a client has signed in."""
+    if WIN:
+        return
+    for when in ("the port answers", "a client got an answer"):
+        s = Server(ROOT, "early" + when[2:6].strip())
+        s.init()
+        hung, first = 0, ""
+        for _ in range(rounds):
+            if not s.start(*s.devid()):
+                return check(f"early stop, {when}: starts", False, s.tail())
+            if when.startswith("a client"):
+                while run([s.bin("admin"), "--no-defaults", "-uroot", *s.target(), "ping"])[0] != 0:
+                    time.sleep(0.02)
+            ok, took = s.stop("signal", 8)
+            if not ok:
+                hung += 1
+                first = first or f"exit {s.proc.returncode} after {took:.1f} s; the log ends: " + " / ".join(l[20:] for l in s.tail(3).splitlines())
+        info(f"SIGTERM as soon as {when}", f"{hung} of {rounds} did not stop cleanly within 8 s. {first}")
 
 
 def shared_tmpdir():
@@ -482,7 +503,7 @@ try:
         if not QUICK:
             php, mysql_root = ex.submit(get_php), ex.submit(get_mysql)
             app = ex.submit(get_app, php)
-        jobs = [ex.submit(part, f) for f in (setup_variants, shared_tmpdir, lambda: main_server(main, first, app, php, mysql_root), lambda: memory_at_idle(mysql_root))]
+        jobs = [ex.submit(part, f) for f in (setup_variants, shared_tmpdir, early_stop, lambda: main_server(main, first, app, php, mysql_root), lambda: memory_at_idle(mysql_root))]
         cf.wait(jobs)
 finally:
     if BAD and (T / "main.log").exists():
