@@ -111,7 +111,8 @@ class Server:
 
     def devid(self):
         """Devid's options (db.rs, spec), without --mysqlx=OFF for MariaDB."""
-        return ["--bind-address=127.0.0.1", "--skip-log-bin", "--performance-schema=OFF", *(["--mysqlx=OFF"] if self.engine == "mysql" else [])]
+        own = ["--mysqlx=OFF"] if self.engine == "mysql" else [f"--ssl-cert={CERT}", f"--ssl-key={KEY}"]
+        return ["--bind-address=127.0.0.1", "--skip-log-bin", "--performance-schema=OFF", *own]
 
     def start(self, *args):
         base = [self.bin("server"), "--no-defaults", f"--basedir={self.root}", f"--datadir={self.data}", f"--port={self.port}", f"--socket={self.sock}",
@@ -172,6 +173,16 @@ class Server:
             return False, float(wait)
         took = time.monotonic() - t
         return how == "kill" or (self.proc.returncode == 0 and "Shutdown complete" in self.tail(6)), took
+
+
+# Without a certificate MariaDB makes an RSA key of 4096 bits at every start: start_times(). This is one
+# as Devid's ca.rs makes them. wolfSSL refuses an EC key that spells its curve out.
+CERT, KEY = T / "server.crt", T / "server.key"
+for cmd in (["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-param_enc", "named_curve", "-out", KEY],
+            ["req", "-x509", "-new", "-key", KEY, "-out", CERT, "-days", "3650", "-subj", "/CN=devid"]):
+    rc, out, err = run(["openssl", *cmd])
+    if rc:
+        sys.exit(f"openssl {cmd[0]}: {err}")
 
 
 def part(fn):
@@ -263,6 +274,25 @@ def early_stop(rounds=30):
                 hung += 1
                 first = first or f"exit {s.proc.returncode} after {took:.1f} s; the log ends: " + " / ".join(l[20:] for l in s.tail(3).splitlines())
         info(f"SIGTERM as soon as {when}", f"{hung} of {rounds} did not stop cleanly within 5 s. {first}")
+
+
+def start_times(rounds=6):
+    """From the start to a client's first answer, with nothing else running."""
+    s = Server(ROOT, "times")
+    rc, out, err = s.init()
+    if not check("start times: install-db", rc == 0, (out + err)[-300:] if rc else ""):
+        return
+    for name, args in (("the server's own certificate", ["--bind-address=127.0.0.1"]), ("a ready certificate", s.devid())):
+        took = []
+        for _ in range(rounds):
+            t = time.monotonic()
+            if not s.start(*args):
+                return check(f"start times, {name}", False, s.tail())
+            while run([s.bin("admin"), "--no-defaults", "-uroot", *s.target(), "ping"])[0] != 0:
+                time.sleep(0.02)
+            took.append(time.monotonic() - t)
+            s.stop("admin")
+        info(f"start to first answer, {name}", f"median {sorted(took)[rounds // 2]:.2f} s ({' '.join(f'{x:.2f}' for x in took)})")
 
 
 def shared_tmpdir():
@@ -504,6 +534,7 @@ def get_mysql():
 main = Server(ROOT, "main")
 first = main.init()
 part(bootstrap)   # alone, for its time
+part(start_times)
 try:
     with cf.ThreadPoolExecutor(8) as ex:
         php = app = mysql_root = None
