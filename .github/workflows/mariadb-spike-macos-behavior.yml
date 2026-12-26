@@ -2,6 +2,7 @@ name: MariaDB spike, macOS behavior
 
 # Phase 20 K1 (Devid D-071): the macOS builds of an earlier "MariaDB spike" run (BUILD_RUN), run on a
 # fresh runner, where nothing of the build is left. Only on this branch, and it publishes nothing.
+# A job whose build has not ended yet fails at the download; rerun it later.
 on:
   push:
     branches: [spike/mariadb]

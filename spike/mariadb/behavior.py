@@ -383,6 +383,7 @@ def main_server(m, first, app, php, mysql_root):
     check("starts after a kill with its data", n == "20000", f"{m.ready:.2f} s, {n} rows" if ok else n)
     say("log after the kill: " + " / ".join(l for l in m.log.read_text(errors="replace").splitlines() if re.search("recover|crash", l, re.I))[:600])
     for how in (("event", "admin") if WIN else ("admin", "signal")):
+        dv("SELECT 1;")   # a SIGTERM before the first sign-in can hang the server: early_stop()
         ok, took = m.stop(how)
         check(f"clean stop by {how}", ok, f"{took:.2f} s, exit {m.proc.returncode}" + ("" if ok else "\n" + m.tail()))
         if not check("starts again", m.start(*m.devid()), m.tail(8) if m.proc.poll() is not None else f"{m.ready:.2f} s"):
