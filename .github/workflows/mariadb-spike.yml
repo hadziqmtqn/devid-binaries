@@ -7,6 +7,10 @@ on:
     branches: [spike/mariadb]
     paths: [spike/mariadb/build-macos.sh, spike/mariadb/pins.sh, .github/workflows/mariadb-spike.yml]
 
+concurrency:
+  group: mariadb-spike
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -17,7 +21,10 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel]
         series: ["11.8", "12.3"]
-    name: macOS ${{ matrix.series }} on ${{ matrix.runner }}
+        tls: [gnutls]
+        include:
+          - { runner: macos-15, series: "11.8", tls: openssl }
+    name: macOS ${{ matrix.series }} on ${{ matrix.runner }} (${{ matrix.tls }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
@@ -27,14 +34,15 @@ jobs:
       - run: spike/mariadb/build-macos.sh
         env:
           SERIES: ${{ matrix.series }}
+          TLS: ${{ matrix.tls }}
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: logs-${{ matrix.series }}-${{ matrix.runner }}
+          name: logs-${{ matrix.series }}-${{ matrix.runner }}-${{ matrix.tls }}
           path: work/mariadb/*.log
           retention-days: 7
       - uses: actions/upload-artifact@v7
         with:
-          name: mariadb-${{ matrix.series }}-${{ matrix.runner }}
+          name: mariadb-${{ matrix.series }}-${{ matrix.runner }}-${{ matrix.tls }}
           path: dist/*.tar.gz
           retention-days: 7

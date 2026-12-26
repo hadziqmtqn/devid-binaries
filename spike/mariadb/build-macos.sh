@@ -27,9 +27,50 @@ for f in pcre libfmt; do
   done
 done
 
-PLUGINS=()
+# The TLS libraries. TLS=gnutls (default): the wolfSSL in MariaDB's source for the server, and for the
+# client library, which has no wolfSSL support, a static GnuTLS. TLS=openssl: Devid's static OpenSSL
+# for both.
+DEPS="$WORK/deps"; mkdir -p "$DEPS"
+dep() { # <url> <sha256> <configure arguments...>
+  local tar dir; tar="$(basename "$1")"; dir="${tar%.tar.*}"
+  get "$1" "$2" "$tar"; tar xf "$tar"
+  (cd "$dir" && ./configure --prefix="$DEPS" --libdir="$DEPS/lib" --enable-static --disable-shared "${@:3}" &&
+    make -j"$JOBS" && make install) > "dep-$dir.log" 2>&1 || { tail -40 "dep-$dir.log"; exit 1; }
+}
+case "${TLS:=gnutls}" in
+  gnutls)
+    export CFLAGS="-O2 -mmacosx-version-min=12.0" CPPFLAGS="-I$DEPS/include" LDFLAGS="-L$DEPS/lib"
+    # A build for this very CPU would not start on an older one: the generic arm64 code, and on Intel
+    # GMP's fat build, which picks at run time as nettle's does.
+    if [ "$ARCH" = arm64 ]; then gmp=(--build=aarch64-apple-darwin); else gmp=(--build=x86_64-apple-darwin --enable-fat); fi
+    dep https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898 "${gmp[@]}" --with-pic
+    dep https://ftp.gnu.org/gnu/nettle/nettle-4.0.tar.gz 3addbc00da01846b232fb3bc453538ea5468da43033f21bb345cb1e9073f5094 --enable-fat --disable-documentation --disable-openssl
+    export NETTLE_CFLAGS="-I$DEPS/include" NETTLE_LIBS="-L$DEPS/lib -lnettle" HOGWEED_CFLAGS="-I$DEPS/include" \
+      HOGWEED_LIBS="-L$DEPS/lib -lhogweed -lnettle -lgmp" GMP_CFLAGS="-I$DEPS/include" GMP_LIBS="-L$DEPS/lib -lgmp"
+    dep https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz 7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a \
+      --with-included-libtasn1 --with-included-unistring --without-p11-kit --without-idn --without-brotli --without-zstd \
+      --without-zlib --without-tpm --without-tpm2 --disable-tools --disable-tests --disable-doc --disable-cxx --disable-nls \
+      --disable-libdane --disable-heartbeat-support --with-default-trust-store-file=/etc/ssl/cert.pem
+    unset CFLAGS CPPFLAGS LDFLAGS NETTLE_CFLAGS NETTLE_LIBS HOGWEED_CFLAGS HOGWEED_LIBS GMP_CFLAGS GMP_LIBS
+    mkdir -p "$DEPS/all" && libtool -static -o "$DEPS/all/libgnutls.a" "$DEPS"/lib/lib{gnutls,hogweed,nettle,gmp}.a 2>/dev/null
+    FRAMEWORKS="-framework CoreFoundation -framework Security -Wl,-dead_strip_dylibs"
+    TLS_ARGS=(-DWITH_SSL=bundled -DGNUTLS_INCLUDE_DIR="$DEPS/include" -DGNUTLS_LIBRARY="$DEPS/all/libgnutls.a"
+      -DNETTLE_INCLUDE_DIR="$DEPS/include" -DNETTLE_LIBRARY="$DEPS/lib/libnettle.a"
+      -DHOGWEED_INCLUDE_DIR="$DEPS/include" -DHOGWEED_LIBRARY="$DEPS/lib/libhogweed.a"
+      -DCMAKE_EXE_LINKER_FLAGS="$FRAMEWORKS" -DCMAKE_SHARED_LINKER_FLAGS="$FRAMEWORKS" -DCMAKE_MODULE_LINKER_FLAGS="$FRAMEWORKS") ;;
+  openssl)
+    read -r OV OU OS <<<"$(python3 "$ROOT/scripts/db.py" source openssl)"
+    get "$OU" "$OS" openssl.tar.gz; tar xzf openssl.tar.gz
+    (cd "openssl-$OV" && ./Configure "darwin64-$ARCH-cc" no-shared no-tests no-docs no-apps no-atexit no-thread-pool no-quic \
+      --prefix="$DEPS" --libdir=lib --openssldir=/private/etc/ssl -mmacosx-version-min=12.0 && make -j"$JOBS" && make install_sw) \
+      > dep-openssl.log 2>&1 || { tail -40 dep-openssl.log; exit 1; }
+    TLS_ARGS=(-DWITH_SSL="$DEPS" -DOPENSSL_USE_STATIC_LIBS=ON) ;;
+esac
+step "TLS library ($TLS) ready"
+
+PLUGINS=(-DPLUGIN_AUTH_GSSAPI_CLIENT=OFF -DCLIENT_PLUGIN_AUTH_GSSAPI_CLIENT=OFF -DCLIENT_PLUGIN_REMOTE_IO=OFF)
 for p in MROONGA SPIDER CONNECT ROCKSDB OQGRAPH COLUMNSTORE TOKUDB S3 SPHINX CRACKLIB_PASSWORD_CHECK AUTH_GSSAPI \
-         AUTH_GSSAPI_CLIENT AUTH_PAM AUTH_PAM_V1 HASHICORP_KEY_MANAGEMENT AWS_KEY_MANAGEMENT TIDESDB VIDEX \
+         AUTH_PAM AUTH_PAM_V1 HASHICORP_KEY_MANAGEMENT AWS_KEY_MANAGEMENT TIDESDB VIDEX \
          PROVIDER_BZIP2 PROVIDER_LZ4 PROVIDER_LZMA PROVIDER_LZO PROVIDER_SNAPPY \
          AUDIT_NULL AUTH_TEST_PLUGIN DAEMON_EXAMPLE DEBUG_KEY_MANAGEMENT DIALOG_EXAMPLES EXAMPLE FTEXAMPLE \
          FUNC_TEST QA_AUTH_INTERFACE QA_AUTH_SERVER TEST_SQL_DISCOVERY TEST_SQL_SERVICE TEST_VERSIONING TYPE_TEST; do
@@ -42,7 +83,7 @@ cmake -S "$S" -B build "${gen[@]}" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON \
   -DCMAKE_INSTALL_PREFIX=/devid-mariadb -DINSTALL_LAYOUT=STANDALONE \
   -DINSTALL_MYSQLTESTDIR= -DINSTALL_SQLBENCHDIR= \
-  -DWITH_SSL=bundled -DWITH_PCRE=bundled -DWITH_LIBFMT=bundled -DWITH_ZLIB=system \
+  "${TLS_ARGS[@]}" -DWITH_PCRE=bundled -DWITH_LIBFMT=bundled -DWITH_ZLIB=system \
   -DWITH_EXTRA_CHARSETS=all -DPLUGIN_AUTH_SOCKET=STATIC -DCOMPILATION_COMMENT="MariaDB Server, built for Devid" \
   -DWITH_UNIT_TESTS=OFF -DWITH_EMBEDDED_SERVER=OFF -DWITH_WSREP=OFF -DWITH_SBOM=OFF -DENABLE_DTRACE=OFF \
   -DWITH_NUMA=OFF -DCLIENT_PLUGIN_ZSTD=OFF -DMYSQL_MAINTAINER_MODE=NO "${PLUGINS[@]}" > configure.log 2>&1 ||
@@ -56,7 +97,7 @@ DESTDIR="$WORK/dest" cmake --install build > install.log 2>&1 || { tail -40 inst
 D="$WORK/dest/devid-mariadb"
 echo "== everything installed: $(du -sh "$D" | cut -f1)"; du -sh "$D"/* | sort -h | tail -20
 
-NAME="mariadb-$VER-darwin-$ARCH"; STAGE="$WORK/stage/$NAME"
+NAME="mariadb-$VER-darwin-$ARCH$([ "$TLS" = gnutls ] || echo "-$TLS")"; STAGE="$WORK/stage/$NAME"
 mkdir -p "$STAGE/LICENSES"
 cp -R "$D/bin" "$D/lib" "$D/share" "$D/scripts" "$STAGE/"
 cp "$S/COPYING" "$STAGE/LICENSES/mariadb.txt"; cp "$S/THIRDPARTY" "$STAGE/LICENSES/mariadb-thirdparty.txt"
