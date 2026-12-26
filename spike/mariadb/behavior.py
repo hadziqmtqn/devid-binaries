@@ -270,16 +270,20 @@ def shared_tmpdir():
     a.init(); b.init()
     if not check("two servers for the tmpdir question", a.start(*a.devid())):
         return
-    client = subprocess.Popen([str(a.bin("client")), "--no-defaults", "-uroot", *a.target(), "-N", "--unbuffered", "--force"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, **NOWIN)
-    client.stdin.write("CREATE TEMPORARY TABLE test_t (i INT) ENGINE=Aria;\n".replace("test_t", "mysql.tt") + "INSERT INTO mysql.tt VALUES (1);\nSELECT 'made';\n"); client.stdin.flush()
-    client.stdout.readline()
-    before = sorted(p.name for p in a.tmp.iterdir() if p.name.startswith("#sql"))
-    b.start(*b.devid())
-    after = sorted(p.name for p in a.tmp.iterdir() if p.name.startswith("#sql"))
-    client.stdin.write("FLUSH TABLES;\nSELECT COUNT(*) FROM mysql.tt;\nDROP TEMPORARY TABLE mysql.tt;\n"); client.stdin.close()
-    said = client.stdout.read().strip()
-    info("a second server started with the same tmpdir", f"the first one's temporary files before: {len(before)}, after: {len(after)}; its client then: {said[:200]!r}")
+    for second in (False, True):   # the first round is the control
+        client = subprocess.Popen([str(a.bin("client")), "--no-defaults", "-uroot", *a.target(), "-N", "--unbuffered", "--force"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, **NOWIN)
+        client.stdin.write("CREATE TEMPORARY TABLE mysql.tt (i INT) ENGINE=Aria;\nINSERT INTO mysql.tt VALUES (1);\nSELECT 'made';\n"); client.stdin.flush()
+        while (line := client.stdout.readline()) and line.strip() != "made":
+            pass
+        files = lambda: sorted(p.name for p in a.tmp.iterdir() if p.name.startswith("#sql"))
+        before = files()
+        if second:
+            b.start(*b.devid())
+        after = files()
+        client.stdin.write("SELECT COUNT(*) FROM mysql.tt;\nDROP TEMPORARY TABLE mysql.tt;\nSELECT 'dropped';\n"); client.stdin.close()
+        said = " / ".join(l for l in client.stdout.read().splitlines() if l and not l.startswith("---"))
+        info("a second server started with the same tmpdir" if second else "the same without a second server", f"temporary files before: {len(before)}, after: {len(after)}; the client then: {said[:200]!r}")
     a.stop("kill"); b.stop("kill")
 
 
