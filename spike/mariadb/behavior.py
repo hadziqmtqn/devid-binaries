@@ -75,7 +75,7 @@ def memory(pid):
         rss = int(run(["ps", "-o", "rss=", "-p", str(pid)])[1] or 0) // 1024
         return f"{m[1]} {m[2]} footprint, {rss} MB RSS" if m else f"no footprint: {out[:200]}"
     if WIN:
-        out = run(["powershell", "-NoProfile", "-Command", f"$p=Get-Process -Id {pid}; [int]($p.PrivateMemorySize64/1MB); [int]($p.WorkingSet64/1MB)"])[1].split()
+        out = run(["powershell", "-NoProfile", "-Command", f"$p=Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid} AND Name=\"mysqld.exe\"'; $i=if ($p) {{$p.ProcessId}} else {{{pid}}}; $p=Get-Process -Id $i; [int]($p.PrivateMemorySize64/1MB); [int]($p.WorkingSet64/1MB)"])[1].split()
         return f"{out[0]} MB private, {out[1]} MB working set" if len(out) == 2 else str(out)
     text = pathlib.Path(f"/proc/{pid}/smaps_rollup").read_text()
     kb = {k: int(v) // 1024 for k, v in re.findall(r"^(\w+):\s+(\d+) kB", text, re.M)}
@@ -199,10 +199,44 @@ def setup_variants():
     s = Server(spaced, "spaced")
     s.data = T / "with space" / "data dir"
     rc, out, err = s.init()
+    if not WIN:
+        info("mariadb-install-db, the shell script, in folders with a space", "works" if rc == 0 else "fails: " + (out + err).strip().splitlines()[0])
+        return
     check("install-db in folders with a space", rc == 0, (out + err)[-500:] if rc else f"{s.took:.1f} s")
     if rc == 0:
         check("a server in folders with a space", s.start(*s.devid()), s.tail(5) if not getattr(s, "ready", 0) else "")
         s.stop("kill")
+
+
+def bootstrap():
+    """The other way to set up: mariadbd --bootstrap with MariaDB's own SQL files, as mariadb-install-db
+    runs it, but the same on every system: no shell script, no test database, and no root account for
+    the computer's name. In folders with a space, too."""
+    s = Server(ROOT, "boot")
+    s.root = unpack(ARCHIVE, T / "boot space" / "maria db")
+    s.data = T / "boot space" / "data dir"
+    s.data.mkdir()
+    share = s.root / "share"
+    files = ["mariadb_system_tables", "mariadb_performance_tables", "mariadb_system_tables_data", "fill_help_tables", "maria_add_gis_sp_bootstrap", "mariadb_sys_schema"]
+    gone = [f for f in files if not (share / f"{f}.sql").exists()]
+    if not check("MariaDB's setup SQL is in share/", not gone, " ".join(gone)):
+        return
+    text = "create database if not exists mysql;\nuse mysql;\nSET @auth_root_socket=NULL;\n" + "".join((share / f"{f}.sql").read_text(encoding="utf-8") + "\n" for f in files)
+    text = "".join(l for l in text.splitlines(True) if "@current_hostname" not in l) + "-- end."
+    t = time.monotonic()
+    rc, out, err = run([s.bin("server"), "--no-defaults", "--bootstrap", f"--basedir={s.root}", f"--datadir={s.data}", f"--lc-messages-dir={share}", "--log-warnings=0",
+                        "--enforce-storage-engine=", "--max-allowed-packet=8M", "--net-buffer-length=16K"], text)
+    if not check("setup by mariadbd --bootstrap, in folders with a space", rc == 0, f"{time.monotonic() - t:.1f} s {(out + err)[-700:] if rc else err[:300]}"):
+        return
+    if check("its server starts", s.start(*s.devid()), s.tail(8) if s.proc.poll() is not None else f"{s.ready:.2f} s"):
+        users = s.val("SELECT CONCAT(User, '@', Host) FROM mysql.user;").split()
+        check("it has root for this computer only and no test database", sorted(users) == ["mariadb.sys@localhost", "root@127.0.0.1", "root@::1", "root@localhost"] and "test" not in s.val("SHOW DATABASES;").split(), " ".join(users))
+        tables = "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA IN ('mysql', 'sys');"
+        info("tables in mysql and sys, by bootstrap", s.val(tables))
+        rc, out, err = run([s.root / "bin" / f"mariadb-upgrade{EXE}", "--no-defaults", "-uroot", "--check-if-upgrade-is-needed", *s.target()])
+        info("mariadb-upgrade --check-if-upgrade-is-needed after bootstrap", f"exit {rc} {(out + err).strip()[-200:]}")
+        ok, took = s.stop("admin")
+        check("its server stops cleanly", ok, f"{took:.2f} s")
 
 
 def memory_at_idle(mysql_root):
@@ -231,9 +265,8 @@ def memory_at_idle(mysql_root):
     info("a new data folder", f"{size} MB")
 
 
-def main_server(app, php, mysql_root):
-    m = Server(ROOT, "main")
-    rc, out, err = m.init()
+def main_server(m, first, app, php, mysql_root):
+    rc, out, err = first
     if not check("install-db as Devid would call it", rc == 0, f"{m.took:.1f} s; {(out + err)[-700:] if rc else ''}"):
         return
     say("install-db said: " + (out + err).strip().replace("\n", " / ")[:900])
@@ -248,7 +281,8 @@ def main_server(app, php, mysql_root):
         info(f"@@{v}", m.val(f"SELECT @@{v};"))
     info("accounts", m.val("SELECT User, Host, plugin, authentication_string FROM mysql.user;").replace("\t", " ").replace("\n", " | "))
     dbs = m.val("SHOW DATABASES;").split()
-    check("no test database", "test" not in dbs, " ".join(dbs))
+    check("no test database" if not WIN else "a test database, since the Windows program has no --skip-test-db", ("test" in dbs) == WIN, " ".join(dbs))
+    info("tables in mysql and sys, by install-db", m.val("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA IN ('mysql', 'sys');"))
     info("engines", m.val("SELECT GROUP_CONCAT(ENGINE) FROM information_schema.ENGINES;"))
 
     # Devid's own account, then the account actions of db.rs.
@@ -292,11 +326,11 @@ def main_server(app, php, mysql_root):
     check("remove the account; its data stays", "ERROR" not in dv("DROP USER 'ana_b'@'%';") and dv("SELECT i FROM ana_db.t;") == "7" and "1045" in ana("SELECT 1;", "second2", tcp=True))
 
     # Kill it with writes behind it, then start on the same folder.
-    dv("CREATE TABLE ana_db.k (i INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO ana_db.k SELECT seq FROM seq_1_to_20000;")
+    dv("CREATE TABLE ana_db.k (i INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO ana_db.k SELECT seq FROM seq_1_to_20000;", db="ana_db")
     m.stop("kill")
     ok = m.start(*m.devid())
     n = dv("SELECT COUNT(*) FROM ana_db.k;") if ok else m.tail()
-    check("starts after a kill with its data", n == "20000", f"{m.ready:.2f} s" if ok else n)
+    check("starts after a kill with its data", n == "20000", f"{m.ready:.2f} s, {n} rows" if ok else n)
     say("log after the kill: " + " / ".join(l for l in m.log.read_text(errors="replace").splitlines() if re.search("recover|crash", l, re.I))[:600])
     for how in (("event", "admin") if WIN else ("admin", "signal")):
         ok, took = m.stop(how)
@@ -333,7 +367,7 @@ def main_server(app, php, mysql_root):
     rc, out, err = php("artisan", "schema:dump", cwd=app, env=path)
     check("artisan schema:dump with mariadb-dump in PATH", rc == 0, (out + err)[-400:] if rc else "")
     shutil.rmtree(app / "database/schema", ignore_errors=True)
-    info("memory after the Laravel checks", memory(m.proc.pid))
+    info("memory after the Laravel checks, MariaDB", memory(m.proc.pid))
 
     y = Server(mysql_root.result(), "mysql84", "mysql")
     y.init()
@@ -375,6 +409,7 @@ def main_server(app, php, mysql_root):
     info("back to MySQL 8.4 with mariadb-dump", "loads" if r2[0] == 0 else (err + r2[2]).strip()[-300:])
     y.sql("CREATE USER 'sha'@'%' IDENTIFIED BY 'shapw';")
     info("the mariadb client on MySQL 8.4 (caching_sha2_password)", y.val("SELECT CURRENT_USER();", user="sha", password="shapw", tcp=True, prog=m.bin("client")))
+    info("the same with --plugin-dir", y.val("SELECT CURRENT_USER();", user="sha", password="shapw", tcp=True, prog=m.bin("client"), opts=("-N", f"--plugin-dir={ROOT / 'lib/plugin'}")))
     info("the mysql client of MySQL 8.4 on MariaDB", m.val("SELECT CURRENT_USER();", user="shop", password="s3cret", tcp=True, prog=y.bin("client")))
     y.stop("kill")
     ok, took = m.stop()
@@ -392,7 +427,7 @@ def get_php():
         lines += [f'extension_dir="{root / "ext"}"'] + [f"extension={e}" for e in ("openssl", "curl", "mbstring", "fileinfo", "pdo_mysql", "pdo_sqlite", "mysqli", "zip", "intl", "sodium")
                                                         if (root / "ext" / f"php_{e}.dll").exists()]
     (ini / "php.ini").write_text("\n".join(lines) + "\n")
-    exe = root / "php.exe" if WIN else root / "bin/php"
+    exe = root / ("php.exe" if WIN else "php")
     def php(*args, cwd=None, env=None):
         return run([exe, *args], cwd=cwd, env={**(env or os.environ), "PHPRC": str(ini), "COMPOSER_NO_INTERACTION": "1"}, timeout=400)
     say("PHP: " + php("-v")[1].splitlines()[0])
@@ -415,13 +450,15 @@ def get_mysql():
     return unpack(T / "mysql.tgz", T / "db" / "mysql")
 
 
+main = Server(ROOT, "main")
+first = main.init()
 try:
     with cf.ThreadPoolExecutor(8) as ex:
         php = app = mysql_root = None
         if not QUICK:
             php, mysql_root = ex.submit(get_php), ex.submit(get_mysql)
             app = ex.submit(get_app, php)
-        jobs = [ex.submit(part, f) for f in (setup_variants, lambda: main_server(app, php, mysql_root), lambda: memory_at_idle(mysql_root))]
+        jobs = [ex.submit(part, f) for f in (setup_variants, bootstrap, lambda: main_server(main, first, app, php, mysql_root), lambda: memory_at_idle(mysql_root))]
         cf.wait(jobs)
 finally:
     if BAD and (T / "main.log").exists():

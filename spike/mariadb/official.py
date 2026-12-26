@@ -74,6 +74,15 @@ print("== dropped:", {k: mb(v) for k, v in dropped.items()}, "and", ", ".join(p.
 for d in sorted((d for d in stage.rglob("*") if d.is_dir()), reverse=True):
     if not any(d.iterdir()):
         d.rmdir()
+# Programs: the server, its clients, and what setup, upgrades and repairs need. The mysql* names are
+# links on Linux and copies on Windows; Devid's mysql commands stay MySQL's.
+KEEP = {"mariadbd", "server.dll", "mariadb", "mariadb-dump", "mariadb-admin", "mariadb-check", "mariadb-import", "mariadb-show", "mariadb-binlog",
+        "mariadb-upgrade", "mariadb-tzinfo-to-sql", "mariadb-install-db", "my_print_defaults", "resolveip", "aria_chk"}
+whole = size(stage)
+for f in [*(stage / "bin").iterdir(), *(stage / "scripts").glob("mysql*"), *stage.rglob("Mongo*.jar"), *stage.rglob("handlersocket.so"), *stage.rglob("plugin_name_*"), *stage.rglob("zstd.so")]:
+    if f.name.removesuffix(".exe") not in KEEP:
+        f.unlink()
+print(f"== without the programs a local server does not need: {mb(whole)} -> {mb(size(stage))}")
 before = size(stage)
 if not WIN:
     dangling = [str(f.relative_to(stage)) for f in stage.rglob("*") if f.is_symlink() and not f.exists()]

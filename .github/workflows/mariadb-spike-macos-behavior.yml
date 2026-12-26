@@ -1,0 +1,48 @@
+name: MariaDB spike, macOS behavior
+
+# Phase 20 K1 (Devid D-071): the macOS builds of an earlier "MariaDB spike" run (BUILD_RUN), run on a
+# fresh runner, where nothing of the build is left. Only on this branch, and it publishes nothing.
+on:
+  push:
+    branches: [spike/mariadb]
+    paths: [spike/mariadb/build-run.txt, .github/workflows/mariadb-spike-macos-behavior.yml]
+
+concurrency:
+  group: mariadb-spike-macos-behavior
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+        series: ["11.8", "12.3"]
+        tls: [gnutls]
+        include:
+          - { runner: macos-15, series: "11.8", tls: openssl }
+    name: Behavior ${{ matrix.series }} on ${{ matrix.runner }} (${{ matrix.tls }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - id: run
+        run: echo "id=$(cat spike/mariadb/build-run.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: mariadb-${{ matrix.series }}-${{ matrix.runner }}-${{ matrix.tls }}
+          path: dist
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+      # Homebrew out of the way, so that a library found there shows.
+      - run: sudo mv "$(brew --prefix)/opt" "$(brew --prefix)/opt.away"
+      - run: python spike/mariadb/behavior.py dist/*.tar.gz
+      # git, which the checkout's clean-up uses, comes from there.
+      - if: always()
+        run: sudo mv "$(brew --prefix)/opt.away" "$(brew --prefix)/opt"
