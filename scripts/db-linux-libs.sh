@@ -1,11 +1,12 @@
 #!/bin/bash
-# Shared libraries that the official MySQL and MongoDB builds need but some Linux distributions lack
-# (Devid D-058), built with static-php-cli's zig for glibc 2.17 into a directory:
-#   scripts/db-linux-libs.sh <libaio|libnuma|ncurses|openssl> <dest dir>
+# Shared libraries that the official MySQL, MariaDB and MongoDB builds need but some Linux distributions
+# lack (Devid D-058, D-071), built with static-php-cli's zig for glibc 2.17 into a directory:
+#   scripts/db-linux-libs.sh <libaio|libnuma|ncurses|libxcrypt|openssl> <dest dir>
 #     libaio   -> libaio.so.1            mysqld; Ubuntu 24.04 has only libaio.so.1t64
 #     libnuma  -> libnuma.so.1           mysqld; not installed everywhere
 #     ncurses  -> libncurses.so.6, libtinfo.so.6
 #                                        the mysql client; Arch has only the wide-character libncursesw
+#     libxcrypt -> libcrypt.so.1         mariadbd; Arch has only libcrypt.so.2
 #     openssl  -> libssl.so.3, libcrypto.so.3
 #                                        mongod; Arch moved to OpenSSL 4 (libssl.so.4)
 # Each library may need only glibc 2.17 or older, besides the others in <dest dir>. Its license goes
@@ -13,7 +14,7 @@
 set -euo pipefail
 # Say where a command failed: callers keep only this script's last line of output.
 trap 'echo "FAIL: db-linux-libs.sh ${NAME:-}: line $LINENO: $BASH_COMMAND" >&2' ERR
-NAME="${1:?usage: db-linux-libs.sh <libaio|libnuma|ncurses|openssl> <dest dir>}"
+NAME="${1:?usage: db-linux-libs.sh <libaio|libnuma|ncurses|libxcrypt|openssl> <dest dir>}"
 DEST="$(mkdir -p "${2:?dest dir}" && cd "$2" && pwd)"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LICENSES_DIR="${LICENSES_DIR:?set LICENSES_DIR}"
@@ -48,9 +49,10 @@ chmod +x "$CC"
 
 S="$BUILD/$src-$VER"
 cd "$BUILD"
-[ -f "$src-$VER.tar.gz" ] || curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$src-$VER.tar.gz" "$URL"
-echo "$SHA  $src-$VER.tar.gz" | shasum -a 256 -c -
-rm -rf "$S" && mkdir "$S" && tar -xzf "$src-$VER.tar.gz" -C "$S" --strip-components=1
+tarball="$src-$VER.tar.${URL##*.tar.}"
+[ -f "$tarball" ] || curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$tarball" "$URL"
+echo "$SHA  $tarball" | shasum -a 256 -c -
+rm -rf "$S" && mkdir "$S" && tar -xf "$tarball" -C "$S" --strip-components=1
 cd "$S"
 
 case "$NAME" in
@@ -89,6 +91,15 @@ case "$NAME" in
     cp lib/libtinfo.so.6.* "$DEST/libtinfo.so.6"
     cp COPYING "$LICENSES_DIR/ncurses.txt"
     FILES=(libncurses.so.6 libtinfo.so.6)
+    ;;
+  libxcrypt)
+    # With glibc's old interface, which is what makes it libcrypt.so.1, as Debian and Ubuntu build it.
+    ./configure --quiet CC="$CC" CFLAGS=-O2 LDFLAGS=-s --disable-static --disable-werror \
+      --enable-obsolete-api=glibc --enable-hashes=all > /dev/null
+    make -s -j"$(nproc)" libcrypt.la > ../libxcrypt.log 2>&1 || { tail -30 ../libxcrypt.log >&2; exit 1; }
+    cp -L .libs/libcrypt.so.1 "$DEST/libcrypt.so.1"
+    cat LICENSING COPYING.LIB > "$LICENSES_DIR/libxcrypt.txt"
+    FILES=(libcrypt.so.1)
     ;;
   openssl)
     # OpenSSL 3.5 LTS, as build-postgres.sh links it statically; providers built in.

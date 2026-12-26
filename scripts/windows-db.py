@@ -3,6 +3,7 @@
 trimmed as on the other platforms, and smoke-tested on a Windows runner as they ship.
 
   python scripts/windows-db.py mysql <series>       -> dist/mysql-<ver>-windows-x86_64.tar.gz
+  python scripts/windows-db.py mariadb <series>     -> dist/mariadb-<ver>-windows-x86_64.tar.gz
   python scripts/windows-db.py postgresql <series>  -> dist/postgresql-<ver>-windows-x86_64.tar.gz
   python scripts/windows-db.py mongodb <series>     -> dist/mongodb-<ver>-windows-x86_64.tar.gz
   python scripts/windows-db.py mongosh              -> dist/mongosh-<ver>-windows-x86_64.tar.gz
@@ -12,6 +13,8 @@ Sources:
 - MySQL: Oracle's "ZIP Archive" for Windows, checked against the SHA-256 that db/versions.json pins
   under "windows-x86_64" (reviewed in its pull request, as for the other platforms). Left out, as
   elsewhere: debug builds and plugins, the MeCab parser, import libraries and headers.
+- MariaDB (Devid D-071): MariaDB's own zip, checked against the SHA-256 that db/versions.json pins.
+  Kept: the files that scripts/mariadb_files.py lists, as elsewhere.
 - PostgreSQL: EDB's binaries zip, the one postgresql.org names for bundling PostgreSQL in another
   program. db/versions.json pins its EDB build (such as 18.7-1) and SHA-256 under
   "postgresql-windows". Kept: bin\\, lib\\, share\\ and include\\, as elsewhere; left out: pgAdmin 4,
@@ -28,7 +31,7 @@ and pin; the archive is not written.
 
 The smoke test unpacks the archive into a fresh folder, makes a data directory, starts the server on
 127.0.0.1 and a spare port, runs a query with the bundled client, and stops it with its own command:
-mysqladmin shutdown; pg_ctl stop (pg_ctl also starts it, since PostgreSQL refuses an elevated token,
+mysqladmin or mariadb-admin shutdown; pg_ctl stop (pg_ctl also starts it, since PostgreSQL refuses an elevated token,
 which pg_ctl drops); MongoDB's shutdown command, as `mongod --shutdown` is Linux-only.
 """
 
@@ -49,6 +52,7 @@ from datetime import datetime, timezone
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import db  # noqa: E402  (db.py: pins and MongoDB's full.json)
+import mariadb_files  # noqa: E402  (which of MariaDB's files to keep)
 import vcredist  # noqa: E402  (the Visual C++ runtime beside the programs)
 
 WORK = pathlib.Path(os.environ.get("WORK", ROOT / "work")) / "windows-db"
@@ -256,6 +260,96 @@ def mysql_smoke(archive, version):
     say(f"ok: MySQL {version} starts, answers SELECT VERSION() and stops cleanly")
 
 
+# MariaDB.
+def mariadb(series):
+    build = db.pins()["mariadb"][series]
+    version, sha = build["version"], build.get(OS_ARCH)
+    url = db.mariadb_url(version, OS_ARCH)
+    zp, url, digest = fetch([url], url.rsplit("/", 1)[1], sha, f"mariadb {series} {OS_ARCH} {version}")
+    src = only_child(unzip(zp, fresh(WORK / "unzip" / f"mariadb-{series}")))
+    out = f"mariadb-{version}-{OS_ARCH}"
+    stage = fresh(WORK / "stage" / out)
+    say("left out: " + " ".join(mariadb_files.copy(src, stage)))
+    (stage / "LICENSES").mkdir()
+    for f, name in (("COPYING", "mariadb"), ("THIRDPARTY", "mariadb-THIRDPARTY"), ("CREDITS", "mariadb-CREDITS")):
+        shutil.copy2(src / f, stage / "LICENSES" / f"{name}.txt")
+    vc = vcredist.bundle(stage, WORK)
+    vcredist.check(stage)
+    buildinfo(stage, [f"mariadb {version}", f"source {url} (official build, not modified; trimmed)", f"sha256 {digest}", *vc])
+    archive = pack(stage, out)
+    mariadb_smoke(archive, version)
+    pinned_or_stop(archive)
+
+
+def mariadb_smoke(archive, version):
+    """As scripts/db-smoke.sh does on macOS and Linux: set up by --bootstrap, with a certificate and a
+    temporary folder of its own, in folders with a space, and ready at the first sign-in."""
+    root = unpacked(archive)
+    bin_, home = root / "bin", fresh(root.parent / f"{root.name} data")
+    data, tmp, log, cert, key = home / "data dir", home / "tmp", home / "log.err", home / "cert.pem", home / "key.pem"
+    data.mkdir()
+    tmp.mkdir()
+    for f in sorted(bin_.glob("*.exe")):
+        # Those two run below; mariadb-upgrade --version ends with 1.
+        if f.stem not in ("mariadbd", "mariadb-upgrade"):
+            r = run([f, "--version"], timeout=60)
+            if r.returncode != 0:
+                fail(f"{f.name} --version exited {r.returncode}: {r.stdout}{r.stderr}")
+    base = [bin_ / "mariadbd.exe", "--no-defaults", f"--basedir={root}", f"--datadir={data}", f"--tmpdir={tmp}"]
+    sql = "CREATE DATABASE mysql;\nUSE mysql;\nSET @auth_root_socket=NULL;\n"
+    sql += "\n".join((root / "share" / f"{f}.sql").read_text(encoding="utf-8") for f in mariadb_files.SETUP_SQL)
+    sql = "".join(line for line in sql.splitlines(True) if "@current_hostname" not in line)
+    r = subprocess.run([str(c) for c in [*base, "--bootstrap", "--enforce-storage-engine=", "--max-allowed-packet=8M",
+                                         "--net-buffer-length=16K"]], input=sql.encode(), capture_output=True, timeout=600)
+    if r.returncode != 0:
+        fail(f"mariadbd --bootstrap: {(r.stdout + r.stderr).decode(errors='replace')[-1500:]}")
+    for cmd in (["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-param_enc", "named_curve", "-out", key],
+                ["req", "-x509", "-new", "-key", key, "-out", cert, "-days", "2", "-subj", "/CN=smoke"]):
+        r = run(["openssl", *cmd])
+        if r.returncode != 0:
+            fail(f"openssl {cmd[0]}: {r.stderr}")
+    port = spare_port()
+    server = subprocess.Popen([str(c) for c in [*base, f"--port={port}", "--bind-address=127.0.0.1", "--skip-log-bin", "--performance-schema=OFF",
+                                                f"--ssl-cert={cert}", f"--ssl-key={key}", f"--log-error={log}"]],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    at = ["-h127.0.0.1", f"-P{port}"]
+
+    def client(program, *args, password=None, timeout=120):
+        r = run([bin_ / f"{program}.exe", "--no-defaults", *at, *args], timeout=timeout,
+                env={**os.environ, **({"MYSQL_PWD": password} if password else {})})
+        if r.returncode != 0:
+            server.kill()
+            fail(f"{program} {args}: {r.stdout[-1500:]}{r.stderr[-1500:]}\n{tail(log)}")
+        return r.stdout
+
+    if not until(lambda: run([bin_ / "mariadb.exe", "--no-defaults", *at, "-uroot", "-e", "SELECT 1"], timeout=30).returncode == 0, 120):
+        server.kill()
+        fail(f"mariadbd did not answer:\n{tail(log)}")
+    got = client("mariadb", "-uroot", "--batch", "-N", "-e",
+                 "CREATE DATABASE smoke; CREATE TABLE smoke.t (id INT PRIMARY KEY, s VARCHAR(10)) ENGINE=InnoDB; INSERT INTO smoke.t VALUES (1, 'ok');"
+                 "INSTALL SONAME 'ha_blackhole'; CREATE USER smoke@'127.0.0.1' IDENTIFIED BY 'smoke'; GRANT ALL ON smoke.* TO smoke@'127.0.0.1';"
+                 "SELECT CONCAT(VERSION(), ' ', s) FROM smoke.t; SELECT GROUP_CONCAT(User, '@', Host ORDER BY User, Host) FROM mysql.user; SHOW DATABASES LIKE 'test'").split("\n")
+    if got != [f"{version}-MariaDB ok", "mariadb.sys@localhost,root@127.0.0.1,root@::1,root@localhost,smoke@127.0.0.1", ""]:
+        server.kill()
+        fail(f"version, accounts and no test database: {got}")
+    # An account with a password signs in over TCP only through TLS.
+    tls = client("mariadb", "-usmoke", "--batch", "-N", "-e", "SHOW STATUS LIKE 'Ssl_cipher'", "smoke", password="smoke")
+    dump = client("mariadb-dump", "-usmoke", "smoke", password="smoke")
+    if "TLS_" not in tls or "(1,'ok')" not in dump:
+        server.kill()
+        fail(f"sign-in with a password and a dump: {tls!r}\n{dump[-800:]}")
+    client("mariadb-upgrade", "-uroot", "--force", timeout=300)
+    client("mariadb-admin", "-uroot", "shutdown")
+    try:
+        server.wait(120)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        fail("mariadb-admin shutdown did not stop mariadbd")
+    if server.returncode != 0 or "Shutdown complete" not in tail(log, 400):
+        fail(f"mariadbd stopped with {server.returncode}:\n{tail(log)}")
+    say(f"ok: MariaDB {version} is set up, starts, answers with and without a password ({tls.split()[-1]}), dumps, upgrades and stops cleanly")
+
+
 # PostgreSQL.
 def postgresql(series):
     p = db.pins()
@@ -409,6 +503,7 @@ def mongodb_smoke(archive, version):
 def matrix():
     p = db.pins()
     jobs = [{"engine": "mysql", "series": s} for s in p["mysql"]]
+    jobs += [{"engine": "mariadb", "series": s} for s in p["mariadb"]]
     jobs += [{"engine": "postgresql", "series": s} for s in p["postgresql"]]
     jobs += [{"engine": "mongodb", "series": s} for s in p["mongodb"]]
     jobs.append({"engine": "mongosh", "series": ""})
@@ -425,8 +520,8 @@ def main():
         matrix()
     elif args == ["mongosh"]:
         mongosh_archive()
-    elif len(args) == 2 and args[0] in ("mysql", "postgresql", "mongodb"):
-        {"mysql": mysql, "postgresql": postgresql, "mongodb": mongodb}[args[0]](args[1])
+    elif len(args) == 2 and args[0] in ("mysql", "mariadb", "postgresql", "mongodb"):
+        {"mysql": mysql, "mariadb": mariadb, "postgresql": postgresql, "mongodb": mongodb}[args[0]](args[1])
     else:
         sys.exit(__doc__)
 
