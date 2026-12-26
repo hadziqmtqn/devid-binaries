@@ -1,7 +1,8 @@
 #!/bin/bash
 # Smoke-test one database archive exactly as it ships (Devid D-058): unpack it into a fresh
 # directory, create a data directory, start the server on 127.0.0.1 and a spare port, run a query
-# with the bundled client, and stop it. Run it on the archive's own OS and arch.
+# with the bundled client, and stop it. Run it on the archive's own OS and arch. MariaDB needs openssl(1),
+# for a certificate.
 #   scripts/db-smoke.sh <archive.tar.gz>
 set -euo pipefail
 ARCHIVE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
@@ -59,6 +60,57 @@ case "$ENGINE" in
        INSERT INTO smoke.t VALUES (1, 'ok'); SELECT CONCAT(VERSION(), ' ', s) FROM smoke.t;")" || fail "query"
     "$D/bin/mysqldump" --no-defaults -uroot -h127.0.0.1 -P"$PORT" smoke > /dev/null 2>> "$T/log" || fail "mysqldump"
     "$D/bin/mysqladmin" --no-defaults -uroot -h127.0.0.1 -P"$PORT" shutdown || fail "mysqladmin shutdown"
+    ;;
+  mariadb)
+    # As Devid runs it (D-071): set up by --bootstrap, in a folder with a space; a certificate made
+    # beforehand, since MariaDB otherwise makes an RSA key at every start; a folder of its own for
+    # temporary files; and "ready" is a first sign-in, not an open port.
+    LIBS=""; [ -d "$D/lib" ] && [ "$(uname -s)" = Linux ] && LIBS="$D/lib"
+    ldd_from "$D/lib" "$D/bin/mariadbd" libcrypt.so.1
+    for f in "$D"/bin/* "$D"/lib/plugin/*.so; do ldd_from "$D/lib" "$f"; done
+    for f in "$D"/bin/*; do
+      # Those two run below; mariadb-upgrade --version ends with 1.
+      case "$f" in */mariadbd|*/mariadb-upgrade) ;; *) "$f" --version > /dev/null 2> "$T/log" || fail "$(basename "$f") --version" ;; esac
+    done
+    server=(env ${LIBS:+LD_LIBRARY_PATH="$LIBS"} "$D/bin/mariadbd" --no-defaults --basedir="$D" --datadir="$T/data dir" --tmpdir="$T/tmp")
+    sql() { "$D/bin/mariadb" --no-defaults --batch -N "$@"; }
+    mkdir "$T/data dir" "$T/tmp"
+    # MariaDB's own SQL, in the order of scripts/mariadb_files.py, without the root account for the
+    # computer's name. --bootstrap reads one statement per line.
+    {
+      printf '%s\n' "CREATE DATABASE mysql;" "USE mysql;" "SET @auth_root_socket=NULL;"
+      for f in mariadb_system_tables mariadb_performance_tables mariadb_system_tables_data fill_help_tables \
+        maria_add_gis_sp_bootstrap mariadb_sys_schema; do cat "$D/share/$f.sql"; echo; done
+    } > "$T/setup"
+    grep -v '@current_hostname' "$T/setup" > "$T/setup.sql"
+    "${server[@]}" --bootstrap --enforce-storage-engine= --max-allowed-packet=8M --net-buffer-length=16K < "$T/setup.sql" > "$T/log" 2>&1 ||
+      fail "mariadbd --bootstrap"
+    # wolfSSL refuses an EC key that spells its curve out instead of naming it.
+    { openssl ecparam -name prime256v1 -genkey -noout -param_enc named_curve -out "$T/key.pem" &&
+      openssl req -x509 -new -key "$T/key.pem" -out "$T/cert.pem" -days 2 -subj /CN=smoke; } 2> "$T/log" || fail "openssl"
+    "${server[@]}" --port="$PORT" --bind-address=127.0.0.1 --socket="$T/s" --skip-log-bin --performance-schema=OFF \
+      --ssl-cert="$T/cert.pem" --ssl-key="$T/key.pem" 2>> "$T/log" &
+    PID=$!
+    wait_for 'sql -uroot --socket="$T/s" -e "SELECT 1" > /dev/null 2>&1' || fail "mariadbd did not answer"
+    out="$(sql -uroot --socket="$T/s" -e \
+      "CREATE DATABASE smoke; CREATE TABLE smoke.t (id INT PRIMARY KEY, s VARCHAR(10)) ENGINE=InnoDB;
+       INSERT INTO smoke.t VALUES (1, 'ok'); INSTALL SONAME 'ha_blackhole';
+       CREATE USER smoke@'127.0.0.1' IDENTIFIED BY 'smoke'; GRANT ALL ON smoke.* TO smoke@'127.0.0.1';
+       SELECT CONCAT(VERSION(), ' ', s) FROM smoke.t;")" || fail "query"
+    users="$(sql -uroot --socket="$T/s" -e "SELECT GROUP_CONCAT(User, '@', Host ORDER BY User, Host) FROM mysql.user; SHOW DATABASES LIKE 'test'")"
+    [ "$users" = "mariadb.sys@localhost,root@127.0.0.1,root@::1,root@localhost,smoke@127.0.0.1" ] || fail "accounts or a test database: $users"
+    # An account with a password signs in over TCP only through TLS, which is the clients' own library.
+    tls="$(MYSQL_PWD=smoke sql -usmoke -h127.0.0.1 -P"$PORT" -e "SHOW STATUS LIKE 'Ssl_cipher'" smoke)" || fail "sign-in with a password"
+    grep -q 'TLS_' <<<"$tls" || fail "no TLS with a password: $tls"
+    out="$out ${tls##*[[:space:]]}"
+    MYSQL_PWD=smoke "$D/bin/mariadb-dump" --no-defaults -usmoke -h127.0.0.1 -P"$PORT" smoke > "$T/dump" 2>> "$T/log" || fail "mariadb-dump"
+    grep -q "(1,'ok')" "$T/dump" || fail "the dump lacks the row"
+    # It runs mariadb and mariadb-check from its own folder, as a new version of a series needs.
+    "$D/bin/mariadb-upgrade" --no-defaults -uroot --socket="$T/s" --force > "$T/upgrade" 2>&1 ||
+      { tail -20 "$T/upgrade" >&2; fail "mariadb-upgrade"; }
+    "$D/bin/mariadb-admin" --no-defaults -uroot --socket="$T/s" shutdown || fail "mariadb-admin shutdown"
+    wait "$PID" || fail "mariadbd stopped with an error"
+    grep -q 'Shutdown complete' "$T/log" || fail "mariadbd did not shut down cleanly"
     ;;
   postgresql)
     "$D/bin/initdb" -D "$T/data" -U postgres -A trust -E UTF8 --locale=C > "$T/log" 2>&1 || {

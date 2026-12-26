@@ -1,9 +1,10 @@
 name: Databases
 
 # Database binaries for Devid (D-058): MySQL and MongoDB (with mongosh) mirrored from their official
-# builds, PostgreSQL built from source, for macOS on Intel and Apple silicon and Linux x86_64; and for
-# Windows x86_64 (Devid D-066), all four mirrored from their official Windows builds, PostgreSQL's
-# from EDB's binaries zip (scripts/windows-db.py, on Windows runners).
+# builds, PostgreSQL built from source, and MariaDB (Devid D-071) mirrored for Linux and built from
+# source for macOS, for macOS on Intel and Apple silicon and Linux x86_64; and for Windows x86_64 (Devid
+# D-066), all five mirrored from their official Windows builds, PostgreSQL's from EDB's binaries zip
+# (scripts/windows-db.py, on Windows runners).
 # A release track of its own (db-YYYY.MM.DD-N, and db-latest with the newest manifest.json), apart
 # from the runtime releases of release.yml: nothing Devid reads today changes.
 #
@@ -33,6 +34,10 @@ on:
       - scripts/mirror-mongodb.sh
       - scripts/mirror-mongosh.sh
       - scripts/build-postgres.sh
+      - scripts/build-mariadb.sh
+      - scripts/build-gnutls.sh
+      - scripts/mirror-mariadb.sh
+      - scripts/mariadb_files.py
       - scripts/db-linux-libs.sh
       - scripts/windows-db.py
       - scripts/vcredist.py
@@ -68,6 +73,7 @@ jobs:
       - run: |
           python3 scripts/db.py --self-test
           python3 scripts/vcredist.py --self-test
+          python3 scripts/mariadb_files.py --self-test
       - id: matrix
         run: python3 scripts/db.py matrix
 
@@ -98,6 +104,20 @@ jobs:
             work/pkgroot
           key: db-postgresql-${{ matrix.key }}-openssl-${{ steps.openssl.outputs.version }}-${{ hashFiles('scripts/build-postgres.sh', 'scripts/fetch-spc.sh') }}
           restore-keys: db-postgresql-${{ matrix.key }}-
+      # MariaDB on macOS: its static GnuTLS between runs (10 of the 40 minutes on Intel), named by the
+      # pins and the script that make it, and a bison newer than macOS's.
+      - if: matrix.engine == 'mariadb' && matrix.os == 'darwin'
+        id: gnutls
+        run: |
+          brew install bison
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          pins="$(for s in gmp nettle libtasn1 gnutls; do python3 scripts/db.py source "$s"; done)"
+          echo "pins=$(shasum -a 256 <<<"$pins" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - if: matrix.engine == 'mariadb' && matrix.os == 'darwin'
+        uses: actions/cache@v6
+        with:
+          path: work/mariadb/deps-gnutls-*
+          key: db-mariadb-gnutls-${{ matrix.key }}-${{ steps.gnutls.outputs.pins }}-${{ hashFiles('scripts/build-gnutls.sh') }}
       # Linux: QEMU for PostgreSQL's older-CPU check, gdb for the backtrace of a crash in db-smoke.sh.
       - if: matrix.os == 'linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user gdb
@@ -116,6 +136,9 @@ jobs:
               for s in $(python3 scripts/db.py series mongodb); do SERIES="$s" scripts/mirror-mongodb.sh; done ;;
             postgresql)
               SERIES="${{ matrix.series }}" scripts/build-postgres.sh ;;
+            mariadb)
+              if [ "$OS" = darwin ]; then script=build-mariadb.sh; else script=mirror-mariadb.sh; fi
+              SERIES="${{ matrix.series }}" "scripts/$script" ;;
           esac
       - uses: actions/upload-artifact@v7
         with:
@@ -170,7 +193,8 @@ jobs:
   # The Linux archives on the distributions Devid targets, not only on the Ubuntu 24.04 runner that
   # built them: Arch (OpenSSL 4, no narrow libncurses), Debian 12 and Ubuntu 22.04 (the oldest).
   # Each runs as an ordinary user, since PostgreSQL refuses root. The images are minimal, so
-  # libcurl 4, which every desktop has and mongod needs, is installed where it is missing.
+  # libcurl 4, which every desktop has and mongod needs, is installed where it is missing, and so is
+  # openssl(1), for the certificate of MariaDB's smoke test.
   distros:
     needs: build
     strategy:
@@ -192,7 +216,7 @@ jobs:
             if pacman -Q openssl-3; then echo "openssl-3 is installed" >&2; exit 1; fi
           else
             export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq && apt-get install -y -qq libcurl4 > /dev/null
+            apt-get update -qq && apt-get install -y -qq libcurl4 openssl > /dev/null
           fi
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -205,7 +229,7 @@ jobs:
           useradd -m smoke
           chown -R smoke .
           mongosh="$PWD/$(ls dist/mongosh-*.tar.gz)"
-          for a in dist/mysql-*.tar.gz dist/postgresql-*.tar.gz dist/mongodb-*.tar.gz "$mongosh"; do
+          for a in dist/mysql-*.tar.gz dist/mariadb-*.tar.gz dist/postgresql-*.tar.gz dist/mongodb-*.tar.gz "$mongosh"; do
             runuser -u smoke -- env MONGOSH="$mongosh" scripts/db-smoke.sh "$a"
           done
 
@@ -249,7 +273,7 @@ jobs:
           gh release create "$TAG" dist/*.tar.gz dist/manifest.json dist/checksums.txt \
             --latest=false \
             --title "$TAG" \
-            --notes "Database servers for Devid (D-058): official MySQL and MongoDB Community builds and mongosh, mirrored unmodified, and PostgreSQL built from source; macOS on Intel and Apple silicon, and Linux x86_64. No Devid release uses them yet. See manifest.json; verify with checksums.txt."
+            --notes "Database servers for Devid (D-058): official MySQL and MongoDB Community builds and mongosh, mirrored unmodified, PostgreSQL built from source, and MariaDB (D-071), its official builds for Linux and Windows and built from source for macOS; macOS on Intel and Apple silicon, Linux x86_64 and Windows x86_64. See manifest.json; verify with checksums.txt."
           if ! gh release view db-latest >/dev/null 2>&1; then
             gh release create db-latest --latest=false --title "Devid databases (latest)" \
               --notes "Always the newest database builds for Devid. manifest.json points at the dated db release that holds them."

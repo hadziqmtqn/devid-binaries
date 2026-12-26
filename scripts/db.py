@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Database binaries for Devid (D-058): pinned versions, upstream lookups and the db release manifest.
+"""Database binaries for Devid (D-058, D-071): pinned versions, upstream lookups and the db release manifest.
 
 db/versions.json pins every version, and the SHA-256 of each MySQL archive (Oracle publishes only
 an MD5 on a download page that refuses scripts, so a pin is reviewed in its pull request). MySQL is
 pinned per platform: Oracle stopped building for Intel Macs after 8.4.11 and 9.7.4, so those stay on
 their last build while the other platforms move on.
+MariaDB (D-071) has one version per series, with the SHA-256 that MariaDB's download API lists for the
+source (built for macOS, which MariaDB does not publish) and for its Linux and Windows archives.
 MongoDB's SHA-256 comes from its own full.json, PostgreSQL's from the .sha256 file next to the source
 and mongosh's from the digest GitHub records for the release asset.
 
@@ -14,11 +16,14 @@ under "postgresql-windows" (its EDB build and SHA-256), and MongoDB's and mongos
 builds. Until a Devid release reads them (Phase 17 W6), Windows builds don't hold a release back: a
 failed one is left out, and the macOS and Linux builds still ship (WINDOWS_REQUIRED).
 
-  scripts/db.py series <engine>                 the pinned series, one per line (mysql, postgresql, mongodb)
+  scripts/db.py series <engine>                 the pinned series, one per line (mysql, mariadb, postgresql, mongodb)
   scripts/db.py version <engine> [<series>] [<os-arch>]
                                                 the pinned version (mongosh has no series; MySQL needs <os-arch>)
   scripts/db.py mysql-sha256 <series> <os-arch> the pinned SHA-256 of one MySQL archive
-  scripts/db.py source <name>                   "<version> <url> <sha256>" of a pinned source (openssl, libaio, numactl, ncurses)
+  scripts/db.py mariadb-asset <series> <source|linux-x86_64|windows-x86_64>
+                                                "<url> <sha256>" of a MariaDB archive
+  scripts/db.py source <name>                   "<version> <url> <sha256>" of a pinned source (openssl, libaio, gnutls, ...)
+  scripts/db.py source-sha256 <url>             the SHA-256 of the pinned source with this URL, or nothing
   scripts/db.py mongodb-asset <version> <os> <arch>
                                                 "<url> <sha256>" of the official MongoDB Community archive
   scripts/db.py matrix                          the release workflow's job matrix as JSON (in $GITHUB_OUTPUT too)
@@ -42,7 +47,7 @@ from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VERSIONS = ROOT / "db" / "versions.json"
-ENGINES = ["mysql", "postgresql", "mongodb"]
+ENGINES = ["mysql", "mariadb", "postgresql", "mongodb"]
 # Devid's arch keys (platform::arch_key()): bare arch on macOS, os-arch on Linux, as in manifest.py.
 TARGETS = [
     {"os": "darwin", "arch": "x86_64", "key": "x86_64", "runner": "macos-15-intel"},
@@ -50,7 +55,7 @@ TARGETS = [
     {"os": "linux", "arch": "x86_64", "key": "linux-x86_64", "runner": "ubuntu-24.04"},
 ]
 # mysql-9.7.4-darwin-arm64.tar.gz / postgresql-17.12-linux-x86_64.tar.gz / mongosh-2.14.3-darwin-x86_64.tar.gz
-NAME = re.compile(r"^(?P<tool>mysql|postgresql|mongodb|mongosh)-(?P<version>\d+\.\d+(?:\.\d+){0,2})"
+NAME = re.compile(r"^(?P<tool>mysql|mariadb|postgresql|mongodb|mongosh)-(?P<version>\d+\.\d+(?:\.\d+){0,2})"
                   r"-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
 # The Windows key every engine has besides TARGETS' (Devid D-066), built by scripts/windows-db.py.
 WINDOWS = "windows-x86_64"
@@ -64,7 +69,7 @@ def pins():
 
 
 def series_of(engine, version):
-    """'9.7.4' -> '9.7' (MySQL, MongoDB); '17.12' -> '17' (PostgreSQL)."""
+    """'9.7.4' -> '9.7' (MySQL, MariaDB, MongoDB); '17.12' -> '17' (PostgreSQL)."""
     parts = version.split(".")
     return parts[0] if engine == "postgresql" else ".".join(parts[:2])
 
@@ -75,6 +80,8 @@ def pinned_version(p, engine, series=None, os_arch=None):
         return p["mongosh"]
     if engine == "mysql":
         return p["mysql"][series][os_arch]["version"]
+    if engine == "mariadb":
+        return p["mariadb"][series]["version"]
     return p[engine][series]
 
 
@@ -140,6 +147,43 @@ def mongodb_latest(full):
         if s not in out or vtuple(v["version"]) > vtuple(out[s]):
             out[s] = v["version"]
     return out
+
+
+# MariaDB --------------------------------------------------------------------------------------
+
+def mariadb_url(version, kind):
+    folder, name = {
+        "source": ("source", f"mariadb-{version}.tar.gz"),
+        "linux-x86_64": ("bintar-linux-systemd-x86_64", f"mariadb-{version}-linux-systemd-x86_64.tar.gz"),
+        WINDOWS: ("winx64-packages", f"mariadb-{version}-winx64.zip"),
+    }[kind]
+    return f"https://archive.mariadb.org/mariadb-{version}/{folder}/{name}"
+
+
+def mariadb_api(series):   # "" for the list of series
+    return json.loads(get(f"https://downloads.mariadb.org/rest-api/mariadb/{series}{'/' if series else ''}"))
+
+
+def mariadb_report(pinned, api=mariadb_api):
+    """Lines for check(): newer versions of the pinned series, new LTS series, and macOS archives, which
+    would replace our build (D-071)."""
+    lines = []
+    for s, build in pinned.items():
+        releases = api(s)["releases"]
+        newest = max(releases, key=vtuple)
+        if vtuple(newest) > vtuple(build["version"]):
+            sums = {f["file_name"]: f["checksum"]["sha256sum"] for f in releases[newest]["files"] if f.get("checksum")}
+            lines.append(f"- MariaDB {s}: {build['version']} -> **{newest}**")
+            for kind in ("source", "linux-x86_64", WINDOWS):
+                lines.append(f"  - {kind}: `{sums.get(mariadb_url(newest, kind).rsplit('/', 1)[1], 'not listed')}`")
+        if any(re.search(r"mac|darwin|osx", f"{f.get('os')} {f['file_name']}", re.I) for f in releases[newest]["files"]):
+            lines.append(f"- MariaDB {newest} has files for macOS: they may replace `scripts/build-mariadb.sh`")
+    for m in api("")["major_releases"]:
+        s = m["release_id"]
+        if m["release_status"] == "Stable" and m["release_support_type"] == "Long Term Support" and \
+                vtuple(s) > max(map(vtuple, pinned)):
+            lines.append(f"- new MariaDB LTS series **{s}**: add it to `db/versions.json`")
+    return lines
 
 
 # Upstream report ------------------------------------------------------------------------------
@@ -231,6 +275,7 @@ def check():
             if newer:
                 lines.append(f"- MySQL {s} on {os_name}-{arch}: {have} -> **{newer}** (pin its SHA-256; "
                              "compare its MD5 with Oracle's download page)")
+    lines += mariadb_report(p["mariadb"])
     if len(lines) == 2:
         lines.append("- every pinned database is on its newest release")
     lines += ["", "MySQL series are not discovered automatically: check Oracle's LTS and Innovation releases by hand."]
@@ -241,13 +286,15 @@ def check():
 
 def matrix(p):
     """The release workflow's jobs: per target, one for every MySQL series, one for mongosh and every
-    MongoDB series (mongosh then queries each server), and one per PostgreSQL series (a build)."""
+    MongoDB series (mongosh then queries each server), and one per PostgreSQL and MariaDB series (builds,
+    though MariaDB's Linux archive is a mirror)."""
     include = []
     for t in TARGETS:
         include.append({**t, "engine": "mysql", "series": ""})
         include.append({**t, "engine": "mongodb", "series": ""})
-        for s in p["postgresql"]:
-            include.append({**t, "engine": "postgresql", "series": s})
+        for engine in ("postgresql", "mariadb"):
+            for s in p[engine]:
+                include.append({**t, "engine": engine, "series": s})
     return {"include": include}
 
 
@@ -263,7 +310,7 @@ def build_manifest(dist, tag, repo, p):
     """{"schema": 1, "tag", "repo", "generated",
         "mysql": {"8.4": {"version": "8.4.13", "arch": {"arm64": {"version": "8.4.13", "url", "sha256", "size"},
                                                         "x86_64": {"version": "8.4.11", ...}}}},
-        "postgresql": {...}, "mongodb": {...}, "mongosh": {"version", "arch": {...}}}
+        "mariadb": {...}, "postgresql": {...}, "mongodb": {...}, "mongosh": {"version", "arch": {...}}}
     Every arch entry has its own "version"; only MySQL's may differ from the series' newest."""
     manifest = {"schema": 1, "tag": tag, "repo": repo,
                 "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
@@ -325,6 +372,9 @@ def self_test():
     for engine in ("postgresql", "mongodb"):
         for s, v in p[engine].items():
             assert series_of(engine, v) == s, (engine, s, v)
+    for s, b in p["mariadb"].items():
+        assert series_of("mariadb", b["version"]) == s and set(b) == {"version", "source", "linux-x86_64", WINDOWS}, (s, b)
+        assert all(re.fullmatch(r"[0-9a-f]{64}", b[k]) for k in b if k != "version"), (s, b)
     assert set(p["postgresql-windows"]) == set(p["postgresql"]), "an EDB build for every PostgreSQL series"
     for s, b in p["postgresql-windows"].items():
         assert b["build"].startswith(p["postgresql"][s] + "-") and re.fullmatch(r"[0-9a-f]{64}", b["sha256"]), (s, b)
@@ -335,6 +385,23 @@ def self_test():
     assert NAME.match("mongodb-9.0.8-darwin-arm64.tar.gz")["tool"] == "mongodb"
     assert NAME.match("mysql-9.7.4-windows-x86_64.tar.gz")["os"] == "windows" and not NAME.match("php-8.4.1-darwin-arm64.tar.gz")
     assert not NAME.match("mysql-9.7.4-freebsd-x86_64.tar.gz")
+    assert NAME.match("mariadb-11.8.10-darwin-arm64.tar.gz")["version"] == "11.8.10"
+    assert mariadb_url("12.3.4", WINDOWS).endswith("/mariadb-12.3.4/winx64-packages/mariadb-12.3.4-winx64.zip")
+
+    def file(name, os_name, h):
+        return {"file_name": name, "os": os_name, "checksum": {"sha256sum": h * 64}}
+    api = {"": {"major_releases": [{"release_id": i, "release_status": st, "release_support_type": ty} for i, st, ty in [
+                ("14.3", "RC", "Long Term Support"), ("13.3", "Stable", "Long Term Support"), ("13.1", "Stable", "Rolling"),
+                ("11.4", "Stable", "Long Term Support")]]},
+           "11.8": {"releases": {"11.8.9": {"files": []}, "11.8.10": {"files": [
+                {"file_name": "galera-26/", "os": None}, file("mariadb-11.8.10.tar.gz", "Source", "a"),
+                file("mariadb-11.8.10-linux-systemd-x86_64.tar.gz", "Linux", "b"), file("mariadb-11.8.10-macos-arm64.tar.gz", "macOS", "c")]}}},
+           "12.3": {"releases": {"12.3.4": {"files": [file("mariadb-12.3.4-winx64.zip", "Windows", "d")]}}}}
+    report = mariadb_report({"11.8": {"version": "11.8.9"}, "12.3": {"version": "12.3.4"}}, api.get)
+    assert report == ["- MariaDB 11.8: 11.8.9 -> **11.8.10**", f"  - source: `{'a' * 64}`", f"  - linux-x86_64: `{'b' * 64}`",
+                      f"  - {WINDOWS}: `not listed`",
+                      "- MariaDB 11.8.10 has files for macOS: they may replace `scripts/build-mariadb.sh`",
+                      "- new MariaDB LTS series **13.3**: add it to `db/versions.json`"], report
     assert mysql_url("8.4.13", "windows", "x86_64").endswith("/MySQL-8.4/mysql-8.4.13-winx64.zip")
     assert mysql_url("9.7.4", "linux", "x86_64").endswith("/MySQL-9.7/mysql-9.7.4-linux-glibc2.28-x86_64-minimal.tar.xz")
     assert mysql_newer("9.7.4", "darwin", "arm64", probe=lambda u: "9.7.5-macos15-arm64" in u or "9.7.7-" in u) == "9.7.7"
@@ -369,14 +436,14 @@ def self_test():
             pass
 
     m = matrix(p)["include"]
-    assert len(m) == 3 * (2 + len(p["postgresql"])) and {j["key"] for j in m} == {"x86_64", "arm64", "linux-x86_64"}
+    assert len(m) == 3 * (2 + len(p["postgresql"]) + len(p["mariadb"])) and {j["key"] for j in m} == {"x86_64", "arm64", "linux-x86_64"}
 
     small = {"mysql": {"8.4": {"darwin-x86_64": {"version": "8.4.11"}, "darwin-arm64": {"version": "8.4.13"},
                                "linux-x86_64": {"version": "8.4.13"}, WINDOWS: {"version": "8.4.13"}},
                        "9.7": {k: {"version": "9.7.4"} for k in ["darwin-x86_64", "darwin-arm64", "linux-x86_64", WINDOWS]}},
-             "postgresql": {"17": "17.12"}, "mongodb": {}, "mongosh": "2.14.3"}
+             "mariadb": {"11.8": {"version": "11.8.10"}}, "postgresql": {"17": "17.12"}, "mongodb": {}, "mongosh": "2.14.3"}
     with tempfile.TemporaryDirectory() as d:
-        names = [f"{tool}-{v}-{os_arch}.tar.gz" for tool, v in [("mysql", "9.7.4"), ("postgresql", "17.12"), ("mongosh", "2.14.3")]
+        names = [f"{tool}-{v}-{os_arch}.tar.gz" for tool, v in [("mysql", "9.7.4"), ("mariadb", "11.8.10"), ("postgresql", "17.12"), ("mongosh", "2.14.3")]
                  for os_arch in ["darwin-x86_64", "darwin-arm64", "linux-x86_64", WINDOWS]]
         names += ["mysql-8.4.11-darwin-x86_64.tar.gz", "mysql-8.4.13-darwin-arm64.tar.gz", "mysql-8.4.13-linux-x86_64.tar.gz",
                   f"mysql-8.4.13-{WINDOWS}.tar.gz"]
@@ -388,7 +455,8 @@ def self_test():
         e = man["mysql"]["9.7"]["arch"]["linux-x86_64"]
         assert e["url"] == "https://github.com/o/r/releases/download/db-t1/mysql-9.7.4-linux-x86_64.tar.gz"
         assert e["sha256"] == hashlib.sha256(b"mysql-9.7.4-linux-x86_64.tar.gz").hexdigest()
-        assert sums.count("\n") == 16
+        assert sums.count("\n") == 20
+        assert set(man["mariadb"]["11.8"]["arch"]) == {"x86_64", "arm64", "linux-x86_64", WINDOWS}
         assert man["mongosh"]["arch"][WINDOWS]["url"].endswith(f"/mongosh-2.14.3-{WINDOWS}.tar.gz")
         # Until WINDOWS_REQUIRED, a failed Windows build leaves its series out and the release ships.
         (pathlib.Path(d) / f"postgresql-17.12-{WINDOWS}.tar.gz").unlink()
@@ -433,6 +501,11 @@ def main():
         print(pinned_version(p, *args[1:]))
     elif len(args) == 3 and args[0] == "mysql-sha256":
         print(p["mysql"][args[1]][args[2]]["sha256"])
+    elif len(args) == 3 and args[0] == "mariadb-asset":
+        build = p["mariadb"][args[1]]
+        print(mariadb_url(build["version"], args[2]), build[args[2]])
+    elif len(args) == 2 and args[0] == "source-sha256":
+        print(next((s["sha256"] for s in p["sources"].values() if s["url"] == args[1]), ""))
     elif len(args) == 2 and args[0] == "source":
         s = p["sources"][args[1]]
         print(s["version"], s["url"], s["sha256"])
