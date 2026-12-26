@@ -1,0 +1,45 @@
+name: Old Devid with MariaDB's manifest
+
+# Phase 20 K2: released Devids, which do not know MariaDB, with the manifest and archives of a dry run of
+# db-release.yml: each must still list, install and run MySQL, PostgreSQL and MongoDB, and never offer
+# MariaDB. The first line of spike/mariadb/old-devid.txt is the dry run's id. It publishes nothing.
+on:
+  push:
+    branches: [spike/mariadb]
+    paths: [spike/mariadb/old-devid.txt]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { devid: "0.21.0", os: macos-15, key: darwin-arm64 }
+          - { devid: "0.26.0", os: macos-15, key: darwin-arm64 }
+          - { devid: "0.21.0", os: ubuntu-24.04, key: linux-x86_64 }
+          - { devid: "0.26.0", os: ubuntu-24.04, key: linux-x86_64 }
+    name: Devid ${{ matrix.devid }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with: { repository: hadziqmtqn/devid, ref: "v${{ matrix.devid }}", path: devid }
+      - run: spike/mariadb/old-devid.sh "$(head -1 spike/mariadb/old-devid.txt)" "${{ matrix.devid }}" "${{ matrix.key }}"
+
+  windows:
+    name: Devid 0.26.0 on Windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - shell: bash
+        run: spike/mariadb/old-devid.sh "$(head -1 spike/mariadb/old-devid.txt)" 0.26.0 windows-x86_64
