@@ -1,0 +1,45 @@
+name: MariaDB spike, official archives
+
+# Phase 20 K1 (Devid D-071): MariaDB's own Linux and Windows archives, trimmed and run. Only on this
+# branch, and it publishes nothing.
+on:
+  push:
+    branches: [spike/mariadb]
+    paths: [spike/mariadb/official.py, spike/mariadb/behavior.py, spike/mariadb/distros.sh, .github/workflows/mariadb-spike-official.yml]
+
+concurrency:
+  group: mariadb-spike-official
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  official:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+        series: ["11.8", "12.3"]
+    name: Official ${{ matrix.series }} on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      SERIES: ${{ matrix.series }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - run: python spike/mariadb/official.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: official-${{ matrix.series }}-${{ matrix.runner }}
+          path: dist/*.tar.gz
+          retention-days: 7
+          compression-level: 0
+      - if: runner.os == 'Linux'
+        run: spike/mariadb/distros.sh dist/*.tar.gz
+      - if: always()
+        shell: bash
+        run: python spike/mariadb/behavior.py dist/*.tar.gz
