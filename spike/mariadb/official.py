@@ -78,6 +78,8 @@ for d in sorted((d for d in stage.rglob("*") if d.is_dir()), reverse=True):
 # links on Linux and copies on Windows; Devid's mysql commands stay MySQL's.
 KEEP = {"mariadbd", "server.dll", "mariadb", "mariadb-dump", "mariadb-admin", "mariadb-check", "mariadb-import", "mariadb-show", "mariadb-binlog",
         "mariadb-upgrade", "mariadb-tzinfo-to-sql", "mariadb-install-db", "my_print_defaults", "resolveip", "aria_chk"}
+if WIN:
+    KEEP.add("mysqld")   # mariadb-install-db.exe starts the server by that name
 whole = size(stage)
 for f in [*(stage / "bin").iterdir(), *(stage / "scripts").glob("mysql*"), *stage.rglob("Mongo*.jar"), *stage.rglob("handlersocket.so"), *stage.rglob("plugin_name_*"), *stage.rglob("zstd.so")]:
     if f.name.removesuffix(".exe") not in KEEP:

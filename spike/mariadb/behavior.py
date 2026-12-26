@@ -475,13 +475,14 @@ def get_mysql():
 
 main = Server(ROOT, "main")
 first = main.init()
+part(bootstrap)   # alone, for its time
 try:
     with cf.ThreadPoolExecutor(8) as ex:
         php = app = mysql_root = None
         if not QUICK:
             php, mysql_root = ex.submit(get_php), ex.submit(get_mysql)
             app = ex.submit(get_app, php)
-        jobs = [ex.submit(part, f) for f in (setup_variants, bootstrap, shared_tmpdir, lambda: main_server(main, first, app, php, mysql_root), lambda: memory_at_idle(mysql_root))]
+        jobs = [ex.submit(part, f) for f in (setup_variants, shared_tmpdir, lambda: main_server(main, first, app, php, mysql_root), lambda: memory_at_idle(mysql_root))]
         cf.wait(jobs)
 finally:
     if BAD and (T / "main.log").exists():
