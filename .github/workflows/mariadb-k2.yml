@@ -1,0 +1,93 @@
+name: MariaDB K2 try
+
+# Phase 20 K2: only MariaDB's jobs of db-release.yml, with the scripts of the branch mariadb-builds. It
+# publishes nothing. spike/mariadb/k2.txt says which parts run.
+on:
+  push:
+    branches: [spike/mariadb]
+    paths: [spike/mariadb/k2.txt]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      parts: ${{ steps.p.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: p
+        run: echo "parts=$(head -1 spike/mariadb/k2.txt)" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: plan
+    if: contains(needs.plan.outputs.parts, 'macos')
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+        series: ["11.8", "12.3"]
+    name: macOS ${{ matrix.series }} on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: mariadb-builds }
+      - run: brew install bison && echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - run: scripts/build-mariadb.sh
+        env: { SERIES: "${{ matrix.series }}" }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: k2-${{ matrix.series }}-${{ matrix.runner }}
+          path: |
+            dist/*.tar.gz
+            work/mariadb/*.log
+          retention-days: 7
+
+  linux:
+    needs: plan
+    if: contains(needs.plan.outputs.parts, 'linux')
+    strategy:
+      fail-fast: false
+      matrix:
+        series: ["11.8", "12.3"]
+    name: Linux ${{ matrix.series }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: mariadb-builds }
+      - run: scripts/mirror-mariadb.sh
+        env: { SERIES: "${{ matrix.series }}" }
+      - name: In Arch, Debian 12 and Ubuntu 22.04
+        run: |
+          for image in archlinux:latest debian:12 ubuntu:22.04; do
+            docker run --rm -v "$PWD:/w:ro" "$image" sh -c '
+              command -v openssl > /dev/null || { apt-get update -qq && apt-get install -y -qq openssl > /dev/null 2>&1; }
+              useradd -m smoke; ls /usr/lib/libcrypt.so* /usr/lib/x86_64-linux-gnu/libcrypt.so* /lib/x86_64-linux-gnu/libcrypt.so* 2> /dev/null
+              cd /w && runuser -u smoke -- scripts/db-smoke.sh dist/mariadb-*.tar.gz' > "/tmp/${image%%:*}" 2>&1 &
+            pids="$pids $!"
+          done
+          bad=0; for p in $pids; do wait "$p" || bad=1; done
+          for i in archlinux debian ubuntu; do echo "== $i"; cat "/tmp/$i"; done; exit $bad
+      - uses: actions/upload-artifact@v7
+        with: { name: "k2-${{ matrix.series }}-linux", path: dist/*.tar.gz, retention-days: 7 }
+
+  windows:
+    needs: plan
+    if: contains(needs.plan.outputs.parts, 'windows')
+    strategy:
+      fail-fast: false
+      matrix:
+        series: ["11.8", "12.3"]
+    name: Windows ${{ matrix.series }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: mariadb-builds }
+      - run: python scripts/windows-db.py mariadb ${{ matrix.series }}
+      - uses: actions/upload-artifact@v7
+        with: { name: "k2-${{ matrix.series }}-windows", path: dist/*.tar.gz, retention-days: 7 }
