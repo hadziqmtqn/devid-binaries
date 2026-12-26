@@ -11,7 +11,7 @@ gh release download "devid-v$VER" -R $REPO -p "devid-$KEY$exe" -p checksums.txt 
 chmod +x "$W/bin/devid-$KEY$exe"; DEVID="$W/bin/devid-$KEY$exe"
 "$DEVID" --version
 gh run download "$RUN" -R $REPO -n db-manifest -D "$W"
-gh run download "$RUN" -R $REPO -p "db-*-$KEY" -D "$W/all"
+gh run download "$RUN" -R $REPO -p "db-*-${KEY#darwin-}" -D "$W/all"   # macOS's artifacts have no "darwin" in their names
 find "$W/all" -name '*.tar.gz' -exec mv {} "$W/rel/" \;
 ls -l "$W/rel"
 # The same manifest, with the archives beside it instead of in a release.
