@@ -13,8 +13,9 @@ and mongosh's from the digest GitHub records for the release asset.
 Windows x86_64 (Devid D-066) comes from scripts/windows-db.py, on its own Windows runners: Oracle's ZIP
 Archive pinned under "windows-x86_64" like the other MySQL builds, EDB's PostgreSQL binaries zip pinned
 under "postgresql-windows" (its EDB build and SHA-256), and MongoDB's and mongosh's official Windows
-builds. Until a Devid release reads them (Phase 17 W6), Windows builds don't hold a release back: a
-failed one is left out, and the macOS and Linux builds still ship (WINDOWS_REQUIRED).
+builds. A release needs every engine and series on every platform, Windows included: Devid reads the
+Windows archives since 0.25.0, and db-latest's manifest replaces the one before it, so an engine left
+out could no longer be installed there.
 
   scripts/db.py series <engine>                 the pinned series, one per line (mysql, mariadb, postgresql, mongodb)
   scripts/db.py version <engine> [<series>] [<os-arch>]
@@ -59,9 +60,6 @@ NAME = re.compile(r"^(?P<tool>mysql|mariadb|postgresql|mongodb|mongosh)-(?P<vers
                   r"-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
 # The Windows key every engine has besides TARGETS' (Devid D-066), built by scripts/windows-db.py.
 WINDOWS = "windows-x86_64"
-# False until a Devid release reads the Windows builds (Phase 17 W6): until then, a release may lack
-# some or all of them.
-WINDOWS_REQUIRED = False
 
 
 def pins():
@@ -346,15 +344,15 @@ def build_manifest(dist, tag, repo, p):
         slot["arch"][key] = entry
     if not sums:
         sys.exit(f"no artifacts in {dist}")
-    want = {t["key"] for t in TARGETS} | ({WINDOWS} if WINDOWS_REQUIRED else set())
-    known = want | {WINDOWS}
+    want = {t["key"] for t in TARGETS} | {WINDOWS}
     for tool in ENGINES:
         for s in p[tool]:
             have = set(manifest.get(tool, {}).get(s, {}).get("arch", {}))
-            if not want <= have or not have <= known:
+            if have != want:
                 sys.exit(f"{tool} {s}: builds for {sorted(have)}, expected {sorted(want)}")
-    if not want <= set(manifest.get("mongosh", {}).get("arch", {})):
-        sys.exit("mongosh: a target is missing")
+    have = set(manifest.get("mongosh", {}).get("arch", {}))
+    if have != want:
+        sys.exit(f"mongosh: builds for {sorted(have)}, expected {sorted(want)}")
     return manifest, "\n".join(sums) + "\n"
 
 
@@ -458,11 +456,15 @@ def self_test():
         assert sums.count("\n") == 20
         assert set(man["mariadb"]["11.8"]["arch"]) == {"x86_64", "arm64", "linux-x86_64", WINDOWS}
         assert man["mongosh"]["arch"][WINDOWS]["url"].endswith(f"/mongosh-2.14.3-{WINDOWS}.tar.gz")
-        # Until WINDOWS_REQUIRED, a failed Windows build leaves its series out and the release ships.
-        (pathlib.Path(d) / f"postgresql-17.12-{WINDOWS}.tar.gz").unlink()
-        man, _ = build_manifest(d, "db-t1", "o/r", small)
-        assert WINDOWS not in man["postgresql"]["17"]["arch"] and WINDOWS in man["mysql"]["9.7"]["arch"]
-        (pathlib.Path(d) / f"postgresql-17.12-{WINDOWS}.tar.gz").write_bytes(b"x")
+        for tool in ["mysql-9.7.4", "mariadb-11.8.10", "postgresql-17.12", "mongosh-2.14.3"]:
+            archive = pathlib.Path(d) / f"{tool}-{WINDOWS}.tar.gz"
+            archive.rename(archive.with_suffix(".away"))
+            try:
+                build_manifest(d, "db-t1", "o/r", small)  # Windows is as required as the others
+                raise AssertionError(f"a release without {archive.name} was accepted")
+            except SystemExit as e:
+                assert str(e).startswith(tool.split("-")[0]) and "expected" in str(e), e
+            archive.with_suffix(".away").rename(archive)
         m84 = man["mysql"]["8.4"]
         assert m84["version"] == "8.4.13" and m84["arch"]["x86_64"]["version"] == "8.4.11"
         assert m84["arch"]["arm64"]["url"].endswith("/mysql-8.4.13-darwin-arm64.tar.gz")
