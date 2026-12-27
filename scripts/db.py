@@ -25,6 +25,7 @@ out could no longer be installed there.
                                                 "<url> <sha256>" of a MariaDB archive
   scripts/db.py source <name>                   "<version> <url> <sha256>" of a pinned source (openssl, libaio, gnutls, ...)
   scripts/db.py source-sha256 <url>             the SHA-256 of the pinned source with this URL, or nothing
+  scripts/db.py sources                         "<url> <sha256>" of every source a release carries, one per line
   scripts/db.py mongodb-asset <version> <os> <arch>
                                                 "<url> <sha256>" of the official MongoDB Community archive
   scripts/db.py matrix                          the release workflow's job matrix as JSON (in $GITHUB_OUTPUT too)
@@ -156,6 +157,17 @@ def mariadb_url(version, kind):
         WINDOWS: ("winx64-packages", f"mariadb-{version}-winx64.zip"),
     }[kind]
     return f"https://archive.mariadb.org/mariadb-{version}/{folder}/{name}"
+
+
+# What is linked into MariaDB's macOS programs besides MariaDB itself, and the LGPL libraries that
+# scripts/db-linux-libs.sh builds. A release carries their sources beside the archives, as the GPL and
+# the LGPL ask of whoever compiles them. A new one goes here too.
+COMPILED = ["pcre2", "fmt", "gmp", "nettle", "libtasn1", "gnutls", "libxcrypt", "libaio", "numactl"]
+
+
+def release_sources(p):
+    mariadb = [(mariadb_url(b["version"], "source"), b["source"]) for b in p["mariadb"].values()]
+    return mariadb + [(p["sources"][n]["url"], p["sources"][n]["sha256"]) for n in COMPILED]
 
 
 def mariadb_api(series):   # "" for the list of series
@@ -374,6 +386,10 @@ def self_test():
         assert series_of("mariadb", b["version"]) == s and set(b) == {"version", "source", "linux-x86_64", WINDOWS}, (s, b)
         assert all(re.fullmatch(r"[0-9a-f]{64}", b[k]) for k in b if k != "version"), (s, b)
     assert set(p["postgresql-windows"]) == set(p["postgresql"]), "an EDB build for every PostgreSQL series"
+    files = [url.rsplit("/", 1)[1] for url, _ in release_sources(p)]
+    assert len(set(files)) == len(p["mariadb"]) + len(COMPILED) and not any(NAME.match(f) for f in files), files
+    gnutls = re.findall(r"^dep (\S+)", (ROOT / "scripts" / "build-gnutls.sh").read_text(), re.M)
+    assert gnutls and set(gnutls) <= set(COMPILED), "COMPILED lacks a library of build-gnutls.sh"
     for s, b in p["postgresql-windows"].items():
         assert b["build"].startswith(p["postgresql"][s] + "-") and re.fullmatch(r"[0-9a-f]{64}", b["sha256"]), (s, b)
     for src in p["sources"].values():
@@ -511,6 +527,8 @@ def main():
     elif len(args) == 2 and args[0] == "source":
         s = p["sources"][args[1]]
         print(s["version"], s["url"], s["sha256"])
+    elif args == ["sources"]:
+        print("\n".join(" ".join(s) for s in release_sources(p)))
     elif len(args) == 4 and args[0] == "mongodb-asset":
         print(*mongodb_pick(mongodb_full(), *args[1:]))
     elif args == ["matrix"]:

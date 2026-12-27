@@ -233,8 +233,32 @@ jobs:
             runuser -u smoke -- env MONGOSH="$mongosh" scripts/db-smoke.sh "$a"
           done
 
+  sources:
+    # The sources of what we compile under the GPL and the LGPL (db.py COMPILED), MariaDB for macOS
+    # first: a release offers them beside the archives. About 480 MB, nearly all of it MariaDB's.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download and verify
+        run: |
+          set -euo pipefail
+          list="$(python3 scripts/db.py sources)"
+          mkdir sources && cd sources
+          while read -r url sha; do
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$(basename "$url")" "$url"
+            echo "$sha  $(basename "$url")" | sha256sum -c -
+          done <<<"$list"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sources
+          path: sources/*
+          compression-level: 0
+          if-no-files-found: error
+
   release:
-    needs: [build, distros, windows]
+    needs: [build, distros, windows, sources]
     # Only when every job above passed, Windows included: Devid reads all of these archives, and
     # db-latest's new manifest replaces the old one. After a job that failed by chance, "Re-run failed
     # jobs" is enough, since the archives of the others are kept with the run.
@@ -246,30 +270,38 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          pattern: db-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: sources
+          path: sources
       - name: Manifest and checksums
         run: |
           TAG="${{ inputs.tag }}"
           [ -n "$TAG" ] || TAG="db-$(date -u +%Y.%m.%d)-${{ github.run_number }}"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           python3 scripts/db.py manifest --tag "$TAG" --dist dist --repo "${{ github.repository }}"
+          (cd sources && sha256sum *) >> dist/checksums.txt
       - name: Keep the manifest of a dry run
         if: inputs.dry_run
         uses: actions/upload-artifact@v7
         with:
           name: db-manifest
-          path: dist/manifest.json
+          path: |
+            dist/manifest.json
+            dist/checksums.txt
       - name: Publish release
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Never "Latest": that is the newest devid release (Devid D-038).
-          gh release create "$TAG" dist/*.tar.gz dist/manifest.json dist/checksums.txt \
+          gh release create "$TAG" dist/*.tar.gz sources/* dist/manifest.json dist/checksums.txt \
             --latest=false \
             --title "$TAG" \
-            --notes "Database servers for Devid (D-058): official MySQL and MongoDB Community builds and mongosh, mirrored unmodified, PostgreSQL built from source, and MariaDB (D-071), its official builds for Linux and Windows and built from source for macOS; macOS on Intel and Apple silicon, Linux x86_64 and Windows x86_64. See manifest.json; verify with checksums.txt."
+            --notes "Database servers for Devid (D-058): official MySQL and MongoDB Community builds and mongosh, mirrored unmodified, PostgreSQL built from source, and MariaDB (D-071), its official builds for Linux and Windows and built from source for macOS; macOS on Intel and Apple silicon, Linux x86_64 and Windows x86_64. The files without a platform in their name are the sources of MariaDB and of the libraries built into these archives, built with the scripts at this tag. See manifest.json; verify with checksums.txt."
           if ! gh release view db-latest >/dev/null 2>&1; then
             gh release create db-latest --latest=false --title "Devid databases (latest)" \
               --notes "Always the newest database builds for Devid. manifest.json points at the dated db release that holds them."
