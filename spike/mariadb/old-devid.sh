@@ -5,9 +5,10 @@ RUN="$1" VER="$2" KEY="$3"
 REPO=hadziqmtqn/devid-binaries
 W="$PWD/old"; mkdir -p "$W/rel" "$W/bin"
 exe=""; case "$KEY" in windows*) exe=.exe ;; esac
+sha="shasum -a 256"; command -v shasum > /dev/null || sha=sha256sum
 py=python3; command -v python3 > /dev/null || py=python
 gh release download "devid-v$VER" -R $REPO -p "devid-$KEY$exe" -p checksums.txt -D "$W/bin"
-(cd "$W/bin" && grep " \*\{0,1\}devid-$KEY$exe\$" checksums.txt | shasum -a 256 -c -)
+(cd "$W/bin" && grep " \*\{0,1\}devid-$KEY$exe\$" checksums.txt | $sha -c -)
 chmod +x "$W/bin/devid-$KEY$exe"; DEVID="$W/bin/devid-$KEY$exe"
 "$DEVID" --version
 gh run download "$RUN" -R $REPO -n db-manifest -D "$W"
