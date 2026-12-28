@@ -75,7 +75,7 @@ curl -fsSL https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-
 `<os>-<arch>` is one of:
 - `darwin-x86_64` (Intel Macs) or `darwin-arm64` (Apple silicon), each built natively on its own GitHub runner;
 - `linux-x86_64`, built on Ubuntu for Devid on Linux (Devid D-057), which uses them from Devid 0.19.0. PHP and the extensions are built with static-php-cli's zig toolchain for glibc 2.17 and later, so they run on Ubuntu 22.04 and later, Debian 12 and later, and Arch Linux, and they load `.so` files. nginx is fully static (musl).
-- `windows-x86_64`, for Devid on Windows 11 (Devid D-066, Phase 17), which no Devid release reads yet. These are mirrors, not builds, checked on a Windows runner (`scripts/windows-runtime.py`):
+- `windows-x86_64`, for Devid on Windows 11 (Devid D-066, Phase 17), which uses them from Devid 0.25.0. These are mirrors, not builds, checked on a Windows runner (`scripts/windows-runtime.py`):
   - **PHP:** the PHP project's own NTS build. Its archive holds the zip's files (`php.exe`, `php-cgi.exe`, `php8.dll`, `ext\` and the libraries they load), plus `ext\php_redis.dll`, `modules\php_xdebug.dll` and `modules\php_pcov.dll` where a DLL exists for that PHP. There is no php-fpm on Windows, so Devid runs `php-cgi.exe`. Beside `php.exe` are the Visual C++ runtime's `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` and `vcomp140.dll` (see below).
   - **Catalog extensions:** the PHP Foundation's DLLs, at the version each recipe pins. A recipe with no Windows DLL (memcached, swoole), or none for that PHP yet, is left out. An extension archive holds `php_<name>.dll` and the DLLs it loads, and its `ext.json` says so.
   - **nginx:** nginx.org's Windows build, of the version the other platforms build.
@@ -167,6 +167,8 @@ On Linux, `scripts/check-linux.sh` replaces the macOS link checks: every binary 
 ## Updates
 
 `.github/workflows/check-upstream.yml` runs every Monday (08:00 Asia/Jakarta). It compares the newest PHP 8.3 to 8.6 (php.net), nginx stable (even minor), Caddy and Mailpit with `runtime-latest`'s `manifest.json`, and starts a new build when anything is newer. The build scripts pick those same newest versions unless `NGINX_VER` / `CADDY_VER` / `MAILPIT_VER` are pinned. On a Mac with Devid, `devid update` then installs the new versions.
+
+A release is published only if every platform's builds passed, Windows included, and `scripts/manifest.py` refuses one that lacks the Windows build of a PHP version, nginx, Caddy or Mailpit. When a build fails, `runtime-latest` stays as it was, and "Re-run failed jobs" tries again; so does the next Monday's check, as long as an upstream version is newer than `runtime-latest`'s. A catalog extension without a Windows DLL does not hold a release back.
 
 ## Licenses
 

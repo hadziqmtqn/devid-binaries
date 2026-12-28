@@ -144,17 +144,20 @@ jobs:
 
   release:
     needs: [php, nginx, caddy, mailpit, windows]
-    # Windows builds don't hold a release back until a Devid release reads them (Devid Phase 17 W6):
-    # when the windows job fails, the release goes out with what it built, or none of it, and a warning.
+    # Only when every job above passed, Windows included: Devid reads its builds since 0.25.0, and
+    # runtime-latest's new manifest replaces the old one. After a job that failed by chance, or before
+    # php.net had the Windows build, "Re-run failed jobs" is enough. For a newer upstream version,
+    # check-upstream.yml also starts a new run the next Monday, since runtime-latest is still behind.
+    # The results are spelled out because windows.yml's "check" job is always skipped here, and a
+    # skipped job can skip the ones after it; needs.windows.result is "success" all the same.
     if: >-
       ${{ !cancelled() && needs.php.result == 'success' && needs.nginx.result == 'success'
-      && needs.caddy.result == 'success' && needs.mailpit.result == 'success' }}
+      && needs.caddy.result == 'success' && needs.mailpit.result == 'success'
+      && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - if: needs.windows.result != 'success'
-        run: echo "::warning title=Windows builds incomplete::the windows job ended ${{ needs.windows.result }}, so this release has only the Windows builds that passed"
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
