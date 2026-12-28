@@ -17,6 +17,10 @@ Extension archives (scripts/build-ext.sh) carry ext.json, which must agree with 
 (Devid D-057) are "linux-x86_64" and Windows builds (Devid D-066) "windows-x86_64", keys Devid on
 macOS never looks up.
 
+A release needs a Windows build of each PHP series in it, nginx, Caddy and Mailpit: Devid reads them
+since 0.25.0, and runtime-latest's manifest replaces the one before it, so a program left out could
+no longer be installed on Windows. An extension may lack one: some have no Windows DLL.
+
 An extension's fields come from the first archive in name order (darwin, then linux, then
 windows). When another platform's ext.json differs in one of them, as a Windows DLL's "file"
 (php_<name>.dll), "source" and "env" do, its "arch" entry carries the field too, along with its
@@ -40,6 +44,7 @@ from datetime import datetime, timezone
 NAME = re.compile(r"^(?P<tool>php|nginx|caddy|mailpit)-(?P<version>\d+\.\d+\.\d+)-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
 # ext-apcu-5.1.28-php8.4-darwin-x86_64.tar.gz
 EXT = re.compile(r"^ext-(?P<name>[a-z0-9_]+)-(?P<version>\d[\w.+]*(?:-\d[\w.+]*)*?)-php(?P<php>\d+\.\d+)-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
+WINDOWS = "windows-x86_64"
 EXT_FIELDS = ("version", "type", "file", "php_api", "license", "source", "source_sha256", "env")
 
 
@@ -136,6 +141,13 @@ def build(dist, tag, repo):
         if php not in manifest["php"]:
             sys.exit(f"extensions built for PHP {php}, but the release has no PHP {php}")
     return manifest, "\n".join(sums) + "\n"
+
+
+def without_windows(manifest):
+    """The programs of a release that have no Windows build. Extensions don't count."""
+    slots = {f"PHP {minor}": slot for minor, slot in manifest["php"].items()}
+    slots.update({tool: manifest.get(tool, {}) for tool in ("nginx", "caddy", "mailpit")})
+    return [name for name, slot in slots.items() if WINDOWS not in slot.get("arch", {})]
 
 
 def self_test():
@@ -243,6 +255,23 @@ def self_test():
     assert refused({**good, "type": "module"})
     assert refused({**good, "file": "../../evil.so"})
     assert refused(good, php="php-8.5.12-darwin-x86_64.tar.gz")  # no PHP 8.4 in the release
+
+    # Every program needs its Windows build; the extension here has none, which is allowed.
+    programs = ["php-8.4.27", "php-8.5.12", "nginx-1.30.6", "caddy-2.11.7", "mailpit-1.33.1"]
+    with tempfile.TemporaryDirectory() as d:
+        for n in programs:
+            for os_arch in ["darwin-arm64", WINDOWS]:
+                (pathlib.Path(d) / f"{n}-{os_arch}.tar.gz").write_bytes(n.encode())
+        ext_archive(d, "ext-apcu-5.1.28-php8.4-darwin-arm64.tar.gz", good)
+        assert without_windows(build(d, "t1", "o/r")[0]) == []
+        for n, name in zip(programs, ["PHP 8.4", "PHP 8.5", "nginx", "caddy", "mailpit"]):
+            path = pathlib.Path(d) / f"{n}-{WINDOWS}.tar.gz"
+            path.unlink()
+            assert without_windows(build(d, "t1", "o/r")[0]) == [name]
+            path.write_bytes(n.encode())
+        (pathlib.Path(d) / "nginx-1.30.6-darwin-arm64.tar.gz").unlink()
+        (pathlib.Path(d) / f"nginx-1.30.6-{WINDOWS}.tar.gz").unlink()
+        assert without_windows(build(d, "t1", "o/r")[0]) == ["nginx"]  # on no platform at all
     print("manifest.py self-test ok")
 
 
@@ -258,6 +287,9 @@ def main():
     if not args.tag:
         ap.error("--tag is required")
     manifest, sums = build(args.dist, args.tag, args.repo)
+    missing = without_windows(manifest)
+    if missing:
+        sys.exit(f"no Windows build of {', '.join(missing)}: Devid on Windows could no longer install it from this release")
     pathlib.Path(args.dist, "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     pathlib.Path(args.dist, "checksums.txt").write_text(sums)
     print(json.dumps(manifest, indent=2))
