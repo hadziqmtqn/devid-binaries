@@ -75,12 +75,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           # The runner has libraries that a user's system may lack. Only one is known to be needed:
-          # Node 26's libatomic, a package of its own. A program that wants another must stop here.
+          # libatomic, by Node 26, so only Node 26 gets it. Any other need must stop here.
           mkdir lib && cp -L /usr/lib/x86_64-linux-gnu/libatomic.so.1 lib/
           for image in ubuntu:24.04 ubuntu:26.04 archlinux:latest; do
             echo "== $image"
-            docker run --rm -v "$PWD:/w:ro" -e LD_LIBRARY_PATH=/w/lib "$image" sh -ec '
-              for p in /w/work/node/node-*/*/bin/node /w/work/node/bun/*/bun /w/work/node/pnpm/pnpm; do "$p" --version; done'
+            docker run --rm -v "$PWD:/w:ro" "$image" sh -ec '
+              for p in /w/work/node/node-*/*/bin/node /w/work/node/bun/*/bun /w/work/node/pnpm/pnpm; do
+                case $p in */node-26/*) export LD_LIBRARY_PATH=/w/lib ;; *) unset LD_LIBRARY_PATH ;; esac
+                "$p" --version
+              done'
           done
 
   publish:
