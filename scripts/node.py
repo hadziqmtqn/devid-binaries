@@ -52,7 +52,8 @@ NODE = {"22": "2027-04-30", "24": "2028-04-30", "26": "2029-04-30"}
 # {"bun": "1.5.0"} keeps Bun at 1.5.0 while the others go on: for a new version that fails here, one
 # its maker withdrew, or a file its maker replaced.
 HOLD = {}
-# The oldest macOS of each program, for the manifest's "macos_min". `test` reads it from the program.
+# The oldest macOS that each program needs, on either chip, for the manifest's "macos_min". `test`
+# refuses a program that needs a newer one.
 MACOS = {"node-22": "11.0", "node-24": "13.5", "node-26": "13.5", "bun": "13.0", "pnpm": "11.0"}
 # The only places Devid downloads these programs from.
 URLS = ("https://nodejs.org/dist/", "https://github.com/oven-sh/bun/releases/download/",
@@ -293,13 +294,20 @@ def expect(args, folder, want):
         fail(f"{' '.join(map(str, args))} printed {got!r}, not {want!r}")
 
 
+def oldest_macos(shown):
+    """The oldest macOS in what `vtool -show-build` prints. pnpm's program for Intel has the older of
+    the two load commands."""
+    found = re.search(r"minos (\S+)|LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\S+)", shown)
+    return found and (found[1] or found[2])
+
+
 def fits_system(name, root, program):
     """What the runner would hide: it has a newer macOS than some users, and the Visual C++ runtime,
     which a fresh Windows lacks. For Linux, node.yml looks at the libraries of plain systems."""
     if sys.platform == "darwin":
-        oldest = re.search(r"minos (\S+)", subprocess.run(["vtool", "-show-build", str(program)], capture_output=True, text=True, check=True).stdout)
-        if not oldest or vtuple(oldest[1]) > vtuple(MACOS[name]):
-            fail(f"{program} needs macOS {oldest and oldest[1]}, not {MACOS[name]} as in MACOS")
+        oldest = oldest_macos(subprocess.run(["vtool", "-show-build", str(program)], capture_output=True, text=True, check=True).stdout)
+        if not oldest or vtuple(oldest) > vtuple(MACOS[name]):
+            fail(f"{program} needs macOS {oldest}, not {MACOS[name]} as in MACOS")
     elif os.name == "nt":
         import vcredist
         vcredist.check(root)
@@ -367,6 +375,10 @@ def self_test():
     assert newest_node("26", index) == "26.10.0" and newest_node("22", index) == "22.24.0"
     assert reminders(index, "2027-04-30") == ["Node 27 is LTS now: add it to NODE"]
     assert reminders(index[2:], "2027-05-01") == ["Node 22 ended on 2027-04-30: take it out of NODE"]
+
+    assert oldest_macos("cmd LC_BUILD_VERSION\n cmdsize 32\n platform MACOS\n minos 13.5\n sdk 26.5\n version 1267.0\n") == "13.5"
+    assert oldest_macos("cmd LC_VERSION_MIN_MACOSX\n cmdsize 16\n version 10.12\n sdk 26.5\n") == "10.12"
+    assert oldest_macos("") is None
 
     assert "not a place" in refused(entry, "https://example.com/node.tar.xz", "0" * 64, 1)
     assert "no SHA-256" in refused(entry, URLS[0] + "node.tar.xz", "", 1)
