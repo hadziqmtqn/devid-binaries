@@ -1,0 +1,108 @@
+name: Node.js pins
+
+# Node.js, Bun, pnpm and Corepack for Devid (Devid D-072). scripts/node.py finds the newest versions at
+# their makers and runs every program on macOS (Intel and Apple silicon), Linux and Windows. When all
+# of them pass, the rolling release node-latest gets a new manifest.json with their versions, URLs and
+# checksums. Nothing is built or mirrored, and no other release changes.
+#
+# - Every day. A day without a new version ends after the first job.
+# - A manual run tests everything, and publishes what changed unless dry_run is set.
+# - A pull request that touches these files tests everything and publishes nothing.
+on:
+  schedule:
+    - cron: "30 1 * * *"   # 08:30 Asia/Jakarta, after Monday's other two checks
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test everything, but publish nothing"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - scripts/node.py
+      - scripts/vcredist.py
+      - .github/workflows/node.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  find:
+    runs-on: ubuntu-24.04   # it has gpgv
+    timeout-minutes: 10
+    outputs:
+      # The manifest goes to the other jobs as an output: no job that runs the programs can change it.
+      manifest: ${{ steps.find.outputs.manifest }}
+      changed: ${{ steps.find.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/node.py --self-test
+      - id: find
+        run: python3 scripts/node.py find
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  test:
+    needs: find
+    if: needs.find.outputs.changed == 'true' || github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: macos-15-intel, python: python3 }
+          - { arch: arm64, runner: macos-15, python: python3 }
+          - { arch: linux-x86_64, runner: ubuntu-24.04, python: python3 }
+          - { arch: windows-x86_64, runner: windows-2025, python: python }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: ${{ matrix.python }} scripts/node.py --self-test
+      - name: Download, verify and run every program
+        env:
+          MANIFEST: ${{ needs.find.outputs.manifest }}
+        run: |
+          printf '%s' "$MANIFEST" > manifest.json
+          ${{ matrix.python }} scripts/node.py test manifest.json ${{ matrix.arch }}
+      - name: Start them on a plain Ubuntu and Arch
+        if: runner.os == 'Linux'
+        run: |
+          # The runner has libraries that a user's system may lack. Only one is known to be needed:
+          # Node 26's libatomic, a package of its own. A program that wants another must stop here.
+          mkdir lib && cp -L /usr/lib/x86_64-linux-gnu/libatomic.so.1 lib/
+          for image in ubuntu:24.04 ubuntu:26.04 archlinux:latest; do
+            echo "== $image"
+            docker run --rm -v "$PWD:/w:ro" -e LD_LIBRARY_PATH=/w/lib "$image" sh -ec '
+              for p in /w/work/node/node-*/*/bin/node /w/work/node/bun/*/bun /w/work/node/pnpm/pnpm; do "$p" --version; done'
+          done
+
+  publish:
+    # Only after every program passed on every platform.
+    needs: [find, test]
+    if: needs.find.outputs.changed == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MANIFEST: ${{ needs.find.outputs.manifest }}
+    steps:
+      - run: |
+          printf '%s' "$MANIFEST" | python3 -m json.tool > manifest.json
+          if gh release view node-latest >/dev/null 2>&1; then
+            gh release upload node-latest manifest.json --clobber
+          else
+            # Never "Latest": that is the newest devid release (Devid D-038).
+            gh release create node-latest manifest.json --latest=false \
+              --title "Node.js, Bun, pnpm and Corepack for Devid (latest)" \
+              --notes "The newest versions that passed on every platform Devid supports. manifest.json has each file's URL at its maker and its SHA-256; nothing is mirrored here."
+          fi
