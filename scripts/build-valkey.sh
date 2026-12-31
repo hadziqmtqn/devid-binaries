@@ -40,9 +40,11 @@ download "$URL" "$SHA" "valkey-$VER.tar.gz"
 rm -rf "$WORK/valkey-$VER" && tar -C "$WORK" -xzf "$WORK/downloads/valkey-$VER.tar.gz"
 S="$WORK/valkey-$VER"
 
-# Valkey builds the commit of the git repository around it into the server, and the computer's name
-# and the time: here that would be this repository's commit. With these two it is the source's own date.
-export GIT_CEILING_DIRECTORIES="$WORK"
+# Valkey builds into the server which commit it is and whether its files were changed, which git would
+# answer for this repository, and the computer's name and the time. So: no git, and the source's date.
+mkdir -p "$WORK/no-git"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/no-git/git"
+chmod +x "$WORK/no-git/git"
 SOURCE_DATE_EPOCH="$(date -r "$S/src/version.h" +%s)"
 export SOURCE_DATE_EPOCH
 
@@ -80,7 +82,7 @@ else
   # select() is all there is, and 64 connections its default. A static libgcc saves a second DLL.
   ARGS+=("CFLAGS=-Wno-char-subscripts -D_GNU_SOURCE -DFD_SETSIZE=4096" "SERVER_LDFLAGS=-static-libgcc")
 fi
-make -C "$S/src" -j"$JOBS" "${ARGS[@]}" valkey-server valkey-cli > "$WORK/make-$VER.log" 2>&1 || {
+PATH="$WORK/no-git:$PATH" make -C "$S/src" -j"$JOBS" "${ARGS[@]}" valkey-server valkey-cli > "$WORK/make-$VER.log" 2>&1 || {
   grep -nE 'error: |undefined (symbol|reference)|\*\*\*' "$WORK/make-$VER.log" | tail -40 >&2 || true
   tail -30 "$WORK/make-$VER.log" | cut -c1-400 >&2
   fail "make"
@@ -135,11 +137,15 @@ else
   [ "$dlls" = /usr/bin/msys-2.0.dll ] || fail "the programs need other DLLs of MSYS2 than its runtime: $dlls"
   cp "$dlls" "$STAGE/bin/"
   # The runtime's license, LGPL-3 with an exception for what links it, asks for its source: MSYS2
-  # keeps the one of every version, and BUILDINFO names it.
+  # keeps the one of every version, and BUILDINFO names it. It also asks for the texts of LGPL-3, which
+  # MSYS2 does not carry, and GPL-3.
   runtime="$(pacman -Q msys2-runtime | awk '{print $2}')"
   runtime_source="https://repo.msys2.org/msys/sources/msys2-runtime-$runtime.src.tar.zst"
   curl -fsSIL --retry 5 --retry-delay 5 --retry-all-errors "$runtime_source" > /dev/null || fail "no source at $runtime_source"
   cp /usr/share/doc/Cygwin/CYGWIN_LICENSE "$STAGE/LICENSES/msys2-runtime.txt"
+  cp "$ROOT/db/licenses/lgpl-3.0.txt" "$STAGE/LICENSES/"
+  cp /usr/share/doc/Cygwin/COPYING "$STAGE/LICENSES/gpl-3.0.txt"
+  grep -q 'Version 3, 29 June 2007' "$STAGE/LICENSES/gpl-3.0.txt" || fail "MSYS2's COPYING is not GPL-3"
   built="msys2_runtime $runtime (msys-2.0.dll, not modified; its source: $runtime_source)" host="$(uname -s), $(gcc --version | head -1)"
 fi
 
