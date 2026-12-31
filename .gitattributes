@@ -1,0 +1,2 @@
+# bash in MSYS2 (scripts/windows-db.py) takes no CRLF, which Git on a Windows runner would make.
+*.sh text eol=lf

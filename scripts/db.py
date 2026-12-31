@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Database binaries for Devid (D-058, D-071): pinned versions, upstream lookups and the db release manifest.
+"""Database binaries for Devid (D-058, D-071, D-073): pinned versions, upstream lookups and the db release manifest.
 
 db/versions.json pins every version, and the SHA-256 of each MySQL archive (Oracle publishes only
 an MD5 on a download page that refuses scripts, so a pin is reviewed in its pull request). MySQL is
@@ -7,22 +7,25 @@ pinned per platform: Oracle stopped building for Intel Macs after 8.4.11 and 9.7
 their last build while the other platforms move on.
 MariaDB (D-071) has one version per series, with the SHA-256 that MariaDB's download API lists for the
 source (built for macOS, which MariaDB does not publish) and for its Linux and Windows archives.
+Valkey (D-073) has one version per series, with the SHA-256 that Valkey publishes for its source
+(valkey-hashes): scripts/build-valkey.sh builds it for every platform.
 MongoDB's SHA-256 comes from its own full.json, PostgreSQL's from the .sha256 file next to the source
 and mongosh's from the digest GitHub records for the release asset.
 
 Windows x86_64 (Devid D-066) comes from scripts/windows-db.py, on its own Windows runners: Oracle's ZIP
 Archive pinned under "windows-x86_64" like the other MySQL builds, EDB's PostgreSQL binaries zip pinned
-under "postgresql-windows" (its EDB build and SHA-256), and MongoDB's and mongosh's official Windows
-builds. A release needs every engine and series on every platform, Windows included: Devid reads the
-Windows archives since 0.25.0, and db-latest's manifest replaces the one before it, so an engine left
-out could no longer be installed there.
+under "postgresql-windows" (its EDB build and SHA-256), MongoDB's and mongosh's official Windows
+builds, and Valkey built in MSYS2. A release needs every engine and series on every platform, Windows
+included: Devid reads the Windows archives since 0.25.0, and db-latest's manifest replaces the one
+before it, so an engine left out could no longer be installed there.
 
-  scripts/db.py series <engine>                 the pinned series, one per line (mysql, mariadb, postgresql, mongodb)
+  scripts/db.py series <engine>                 the pinned series, one per line (mysql, mariadb, postgresql, mongodb, valkey)
   scripts/db.py version <engine> [<series>] [<os-arch>]
                                                 the pinned version (mongosh has no series; MySQL needs <os-arch>)
   scripts/db.py mysql-sha256 <series> <os-arch> the pinned SHA-256 of one MySQL archive
   scripts/db.py mariadb-asset <series> <source|linux-x86_64|windows-x86_64>
                                                 "<url> <sha256>" of a MariaDB archive
+  scripts/db.py valkey-source <series>          "<version> <url> <sha256>" of Valkey's source
   scripts/db.py source <name>                   "<version> <url> <sha256>" of a pinned source (openssl, libaio, gnutls, ...)
   scripts/db.py source-sha256 <url>             the SHA-256 of the pinned source with this URL, or nothing
   scripts/db.py sources                         "<url> <sha256>" of every source a release carries, one per line
@@ -49,7 +52,7 @@ from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VERSIONS = ROOT / "db" / "versions.json"
-ENGINES = ["mysql", "mariadb", "postgresql", "mongodb"]
+ENGINES = ["mysql", "mariadb", "postgresql", "mongodb", "valkey"]
 # Devid's arch keys (platform::arch_key()): bare arch on macOS, os-arch on Linux, as in manifest.py.
 TARGETS = [
     {"os": "darwin", "arch": "x86_64", "key": "x86_64", "runner": "macos-15-intel"},
@@ -57,7 +60,7 @@ TARGETS = [
     {"os": "linux", "arch": "x86_64", "key": "linux-x86_64", "runner": "ubuntu-24.04"},
 ]
 # mysql-9.7.4-darwin-arm64.tar.gz / postgresql-17.12-linux-x86_64.tar.gz / mongosh-2.14.3-darwin-x86_64.tar.gz
-NAME = re.compile(r"^(?P<tool>mysql|mariadb|postgresql|mongodb|mongosh)-(?P<version>\d+\.\d+(?:\.\d+){0,2})"
+NAME = re.compile(r"^(?P<tool>mysql|mariadb|postgresql|mongodb|mongosh|valkey)-(?P<version>\d+\.\d+(?:\.\d+){0,2})"
                   r"-(?P<os>darwin|linux|windows)-(?P<arch>x86_64|arm64)\.tar\.gz$")
 # The Windows key every engine has besides TARGETS' (Devid D-066), built by scripts/windows-db.py.
 WINDOWS = "windows-x86_64"
@@ -68,7 +71,7 @@ def pins():
 
 
 def series_of(engine, version):
-    """'9.7.4' -> '9.7' (MySQL, MariaDB, MongoDB); '17.12' -> '17' (PostgreSQL)."""
+    """'9.7.4' -> '9.7' (MySQL, MariaDB, MongoDB, Valkey); '17.12' -> '17' (PostgreSQL)."""
     parts = version.split(".")
     return parts[0] if engine == "postgresql" else ".".join(parts[:2])
 
@@ -79,8 +82,8 @@ def pinned_version(p, engine, series=None, os_arch=None):
         return p["mongosh"]
     if engine == "mysql":
         return p["mysql"][series][os_arch]["version"]
-    if engine == "mariadb":
-        return p["mariadb"][series]["version"]
+    if engine in ("mariadb", "valkey"):
+        return p[engine][series]["version"]
     return p[engine][series]
 
 
@@ -196,6 +199,33 @@ def mariadb_report(pinned, api=mariadb_api):
     return lines
 
 
+# Valkey ---------------------------------------------------------------------------------------
+
+def valkey_source(p, series):
+    b = p["valkey"][series]
+    return b["version"], f"https://github.com/valkey-io/valkey/archive/refs/tags/{b['version']}.tar.gz", b["source"]
+
+
+def valkey_report(pinned, hashes=None):
+    """Lines for check(): newer versions of the pinned series, with the SHA-256 to pin, and the newest
+    version of a newer series. valkey-hashes lists every release, and its rc's, which do not count."""
+    if hashes is None:
+        hashes = get("https://raw.githubusercontent.com/valkey-io/valkey-hashes/main/README", accept="*/*").decode()
+    sums = dict(re.findall(r"^hash valkey-(\d+\.\d+\.\d+)\.tar\.gz sha256 ([0-9a-f]{64}) ", hashes, re.M))
+    if not sums:
+        raise SystemExit("valkey-hashes has no release that this script can read")
+    lines = []
+    for s, b in pinned.items():
+        newest = max((v for v in sums if series_of("valkey", v) == s), key=vtuple, default=b["version"])
+        if vtuple(newest) > vtuple(b["version"]):
+            lines += [f"- Valkey {s}: {b['version']} -> **{newest}**", f"  - source: `{sums[newest]}`"]
+    newest = max(sums, key=vtuple)
+    if vtuple(series_of("valkey", newest)) > max(map(vtuple, pinned)):
+        lines.append(f"- newer Valkey series **{series_of('valkey', newest)}** ({newest}): Devid has one series, "
+                     "and moves to a newer one once it has settled (Devid D-073)")
+    return lines
+
+
 # Upstream report ------------------------------------------------------------------------------
 
 def postgresql_upstream():
@@ -286,6 +316,7 @@ def check():
                 lines.append(f"- MySQL {s} on {os_name}-{arch}: {have} -> **{newer}** (pin its SHA-256; "
                              "compare its MD5 with Oracle's download page)")
     lines += mariadb_report(p["mariadb"])
+    lines += valkey_report(p["valkey"])
     if len(lines) == 2:
         lines.append("- every pinned database is on its newest release")
     lines += ["", "MySQL series are not discovered automatically: check Oracle's LTS and Innovation releases by hand."]
@@ -296,13 +327,13 @@ def check():
 
 def matrix(p):
     """The release workflow's jobs: per target, one for every MySQL series, one for mongosh and every
-    MongoDB series (mongosh then queries each server), and one per PostgreSQL and MariaDB series (builds,
-    though MariaDB's Linux archive is a mirror)."""
+    MongoDB series (mongosh then queries each server), and one per PostgreSQL, MariaDB and Valkey series
+    (builds, though MariaDB's Linux archive is a mirror)."""
     include = []
     for t in TARGETS:
         include.append({**t, "engine": "mysql", "series": ""})
         include.append({**t, "engine": "mongodb", "series": ""})
-        for engine in ("postgresql", "mariadb"):
+        for engine in ("postgresql", "mariadb", "valkey"):
             for s in p[engine]:
                 include.append({**t, "engine": engine, "series": s})
     return {"include": include}
@@ -320,7 +351,7 @@ def build_manifest(dist, tag, repo, p):
     """{"schema": 1, "tag", "repo", "generated",
         "mysql": {"8.4": {"version": "8.4.13", "arch": {"arm64": {"version": "8.4.13", "url", "sha256", "size"},
                                                         "x86_64": {"version": "8.4.11", ...}}}},
-        "mariadb": {...}, "postgresql": {...}, "mongodb": {...}, "mongosh": {"version", "arch": {...}}}
+        "mariadb": {...}, "postgresql": {...}, "mongodb": {...}, "valkey": {...}, "mongosh": {"version", "arch": {...}}}
     Every arch entry has its own "version"; only MySQL's may differ from the series' newest."""
     manifest = {"schema": 1, "tag": tag, "repo": repo,
                 "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
@@ -386,6 +417,9 @@ def self_test():
         assert series_of("mariadb", b["version"]) == s and set(b) == {"version", "source", "linux-x86_64", WINDOWS}, (s, b)
         assert all(re.fullmatch(r"[0-9a-f]{64}", b[k]) for k in b if k != "version"), (s, b)
     assert set(p["postgresql-windows"]) == set(p["postgresql"]), "an EDB build for every PostgreSQL series"
+    for s, b in p["valkey"].items():
+        assert series_of("valkey", b["version"]) == s and set(b) == {"version", "source"}, (s, b)
+        assert re.fullmatch(r"[0-9a-f]{64}", b["source"]), (s, b)
     files = [url.rsplit("/", 1)[1] for url, _ in release_sources(p)]
     assert len(set(files)) == len(p["mariadb"]) + len(COMPILED) and not any(NAME.match(f) for f in files), files
     gnutls = re.findall(r"^dep (\S+)", (ROOT / "scripts" / "build-gnutls.sh").read_text(), re.M)
@@ -416,6 +450,14 @@ def self_test():
                       f"  - {WINDOWS}: `not listed`",
                       "- MariaDB 11.8.10 has files for macOS: they may replace `scripts/build-mariadb.sh`",
                       "- new MariaDB LTS series **13.3**: add it to `db/versions.json`"], report
+    hashes = "\n".join(f"hash valkey-{v}.tar.gz sha256 {h * 64} https://x/{v}.tar.gz" for v, h in [
+        ("9.1.9", "a"), ("9.1.10", "b"), ("9.2.0-rc1", "c"), ("9.0.12", "d")])
+    assert valkey_report({"9.1": {"version": "9.1.9"}}, hashes) == ["- Valkey 9.1: 9.1.9 -> **9.1.10**", f"  - source: `{'b' * 64}`"]
+    assert valkey_report({"9.1": {"version": "9.1.10"}}, hashes) == []
+    newer = valkey_report({"9.0": {"version": "9.0.12"}}, hashes)
+    assert len(newer) == 1 and "**9.1** (9.1.10)" in newer[0], newer
+    assert valkey_source({"valkey": {"9.1": {"version": "9.1.5", "source": "e"}}}, "9.1") == (
+        "9.1.5", "https://github.com/valkey-io/valkey/archive/refs/tags/9.1.5.tar.gz", "e")
     assert mysql_url("8.4.13", "windows", "x86_64").endswith("/MySQL-8.4/mysql-8.4.13-winx64.zip")
     assert mysql_url("9.7.4", "linux", "x86_64").endswith("/MySQL-9.7/mysql-9.7.4-linux-glibc2.28-x86_64-minimal.tar.xz")
     assert mysql_newer("9.7.4", "darwin", "arm64", probe=lambda u: "9.7.5-macos15-arm64" in u or "9.7.7-" in u) == "9.7.7"
@@ -450,14 +492,15 @@ def self_test():
             pass
 
     m = matrix(p)["include"]
-    assert len(m) == 3 * (2 + len(p["postgresql"]) + len(p["mariadb"])) and {j["key"] for j in m} == {"x86_64", "arm64", "linux-x86_64"}
+    assert len(m) == 3 * (2 + len(p["postgresql"]) + len(p["mariadb"]) + len(p["valkey"])) and {j["key"] for j in m} == {"x86_64", "arm64", "linux-x86_64"}
 
     small = {"mysql": {"8.4": {"darwin-x86_64": {"version": "8.4.11"}, "darwin-arm64": {"version": "8.4.13"},
                                "linux-x86_64": {"version": "8.4.13"}, WINDOWS: {"version": "8.4.13"}},
                        "9.7": {k: {"version": "9.7.4"} for k in ["darwin-x86_64", "darwin-arm64", "linux-x86_64", WINDOWS]}},
-             "mariadb": {"11.8": {"version": "11.8.10"}}, "postgresql": {"17": "17.12"}, "mongodb": {}, "mongosh": "2.14.3"}
+             "mariadb": {"11.8": {"version": "11.8.10"}}, "postgresql": {"17": "17.12"}, "mongodb": {}, "mongosh": "2.14.3",
+             "valkey": {"9.1": {"version": "9.1.5"}}}
     with tempfile.TemporaryDirectory() as d:
-        names = [f"{tool}-{v}-{os_arch}.tar.gz" for tool, v in [("mysql", "9.7.4"), ("mariadb", "11.8.10"), ("postgresql", "17.12"), ("mongosh", "2.14.3")]
+        names = [f"{tool}-{v}-{os_arch}.tar.gz" for tool, v in [("mysql", "9.7.4"), ("mariadb", "11.8.10"), ("postgresql", "17.12"), ("mongosh", "2.14.3"), ("valkey", "9.1.5")]
                  for os_arch in ["darwin-x86_64", "darwin-arm64", "linux-x86_64", WINDOWS]]
         names += ["mysql-8.4.11-darwin-x86_64.tar.gz", "mysql-8.4.13-darwin-arm64.tar.gz", "mysql-8.4.13-linux-x86_64.tar.gz",
                   f"mysql-8.4.13-{WINDOWS}.tar.gz"]
@@ -469,10 +512,11 @@ def self_test():
         e = man["mysql"]["9.7"]["arch"]["linux-x86_64"]
         assert e["url"] == "https://github.com/o/r/releases/download/db-t1/mysql-9.7.4-linux-x86_64.tar.gz"
         assert e["sha256"] == hashlib.sha256(b"mysql-9.7.4-linux-x86_64.tar.gz").hexdigest()
-        assert sums.count("\n") == 20
+        assert sums.count("\n") == 24
+        assert man["valkey"]["9.1"]["version"] == "9.1.5" and set(man["valkey"]["9.1"]["arch"]) == {"x86_64", "arm64", "linux-x86_64", WINDOWS}
         assert set(man["mariadb"]["11.8"]["arch"]) == {"x86_64", "arm64", "linux-x86_64", WINDOWS}
         assert man["mongosh"]["arch"][WINDOWS]["url"].endswith(f"/mongosh-2.14.3-{WINDOWS}.tar.gz")
-        for tool in ["mysql-9.7.4", "mariadb-11.8.10", "postgresql-17.12", "mongosh-2.14.3"]:
+        for tool in ["mysql-9.7.4", "mariadb-11.8.10", "postgresql-17.12", "mongosh-2.14.3", "valkey-9.1.5"]:
             archive = pathlib.Path(d) / f"{tool}-{WINDOWS}.tar.gz"
             archive.rename(archive.with_suffix(".away"))
             try:
@@ -522,6 +566,8 @@ def main():
     elif len(args) == 3 and args[0] == "mariadb-asset":
         build = p["mariadb"][args[1]]
         print(mariadb_url(build["version"], args[2]), build[args[2]])
+    elif len(args) == 2 and args[0] == "valkey-source":
+        print(*valkey_source(p, args[1]))
     elif len(args) == 2 and args[0] == "source-sha256":
         print(next((s["sha256"] for s in p["sources"].values() if s["url"] == args[1]), ""))
     elif len(args) == 2 and args[0] == "source":

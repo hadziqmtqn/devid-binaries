@@ -165,6 +165,35 @@ case "$ENGINE" in
     kill -TERM "$PID"
     wait "$PID" || fail "mongod did not shut down cleanly"
     ;;
+  valkey)
+    # As Devid runs it (D-073): with its settings, in a folder with a space, and stopped by SIGTERM,
+    # after which what it held must be back.
+    for f in "$D"/bin/*; do ldd_from "$D/bin" "$f"; done
+    mkdir "$T/data dir"
+    cli() { "$D/bin/valkey-cli" -e -h 127.0.0.1 -p "$PORT" "$@"; }
+    start() {
+      "$D/bin/valkey-server" --bind 127.0.0.1 --port "$PORT" --unixsocket "$T/s" --dir "$T/data dir" --save 300 1 \
+        --maxmemory 128mb --maxmemory-policy volatile-lru --stop-writes-on-bgsave-error no --hz 1 >> "$T/log" 2>&1 &
+      PID=$!
+      wait_for '[ "$(cli ping 2>/dev/null)" = PONG ]' || fail "valkey-server did not answer"
+    }
+    start
+    { cli set smoke:before ok EX 3600 && cli rpush smoke:queue 1 2; } > /dev/null || fail "a write"
+    # Laravel's queue is Lua scripts, and a save in the background is a second process.
+    out="$(cli eval "return redis.call('llen', KEYS[1])" 1 smoke:queue)" && [ "$out" = 2 ] || fail "a Lua script answered '$out'"
+    cli bgsave > /dev/null || fail "bgsave"
+    wait_for 'cli info persistence | grep -q "^rdb_bgsave_in_progress:0"' || fail "the save did not end"
+    grep -q '^rdb_last_bgsave_status:ok' <<<"$(cli info persistence)" || fail "the save failed"
+    [ -s "$T/data dir/dump.rdb" ] || fail "the save left no dump.rdb"
+    [ "$("$D/bin/valkey-cli" -e -s "$T/s" set smoke:after ok)" = OK ] || fail "a write through the socket"
+    kill -TERM "$PID"
+    wait "$PID" || fail "valkey-server stopped with an error"
+    start
+    out="$("$D/bin/valkey-server" --version | grep -o 'v=[0-9.]*') $(cli mget smoke:before smoke:after | tr '\n' ' ')$(cli llen smoke:queue)"
+    [ "$out" = "v=$(cut -d- -f2 <<<"$NAME") ok ok 2" ] || fail "after a stop and a start: $out"
+    kill -TERM "$PID"
+    wait "$PID" || fail "valkey-server stopped with an error"
+    ;;
   mongosh)
     out="$("$D/bin/mongosh" --version)" || fail "mongosh --version"
     ;;

@@ -86,6 +86,12 @@
     "9.0": "9.0.8"
   },
   "mongosh": "2.14.3",
+  "valkey": {
+    "9.1": {
+      "version": "9.1.5",
+      "source": "5cf90c3d46a482aaa9e4b73fdd56ed08efde5a84f79ade9ce6f40f019fc8b66b"
+    }
+  },
   "sources": {
     "openssl": {
       "version": "3.5.9",
@@ -141,6 +147,11 @@
       "version": "3.8.14",
       "url": "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz",
       "sha256": "7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a"
+    },
+    "zig": {
+      "version": "0.15.1",
+      "url": "https://files.pythonhosted.org/packages/30/a0/8aabb5f4e0862340ebb4d86f614567a5492e4e1ac09639c9c759404babe1/ziglang-0.15.1-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl",
+      "sha256": "4e45994a0e608d9b16ecad255698f5557a2e24de0bd7ba9efb156ab3f3683d9a"
     }
   }
 }
