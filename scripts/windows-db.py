@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Windows x86_64 database archives for Devid (Phase 17 W2, D-066): the official builds, mirrored,
-trimmed as on the other platforms, and smoke-tested on a Windows runner as they ship.
+trimmed as on the other platforms, and smoke-tested on a Windows runner as they ship. Valkey, which
+has no official Windows build, is built here from its source.
 
   python scripts/windows-db.py mysql <series>       -> dist/mysql-<ver>-windows-x86_64.tar.gz
   python scripts/windows-db.py mariadb <series>     -> dist/mariadb-<ver>-windows-x86_64.tar.gz
   python scripts/windows-db.py postgresql <series>  -> dist/postgresql-<ver>-windows-x86_64.tar.gz
   python scripts/windows-db.py mongodb <series>     -> dist/mongodb-<ver>-windows-x86_64.tar.gz
   python scripts/windows-db.py mongosh              -> dist/mongosh-<ver>-windows-x86_64.tar.gz
+  python scripts/windows-db.py valkey <series>      -> dist/valkey-<ver>-windows-x86_64.tar.gz
   python scripts/windows-db.py matrix               the db release workflow's Windows jobs (JSON)
 
 Sources:
@@ -22,8 +24,10 @@ Sources:
 - MongoDB: the Community build for Windows, checked against the SHA-256 in MongoDB's full.json;
   bin\\mongod.exe, as elsewhere.
 - mongosh: the win32-x64 zip, checked against the SHA-256 GitHub records for the release asset.
+- Valkey (Devid D-073): its official source, built by scripts/build-valkey.sh in the MSYS2 that is on
+  the runner. The archive carries MSYS2's runtime, msys-2.0.dll, which the programs need.
 
-Each archive carries the Visual C++ runtime DLLs its programs import, beside them
+Each other archive carries the Visual C++ runtime DLLs its programs import, beside them
 (scripts/vcredist.py), since a fresh Windows 11 has none and the runner's System32 would hide that.
 
 A pin that db/versions.json lacks stops the job after its smoke test, with the digest to review
@@ -32,7 +36,8 @@ and pin; the archive is not written.
 The smoke test unpacks the archive into a fresh folder, makes a data directory, starts the server on
 127.0.0.1 and a spare port, runs a query with the bundled client, and stops it with its own command:
 mysqladmin or mariadb-admin shutdown; pg_ctl stop (pg_ctl also starts it, since PostgreSQL refuses an elevated token,
-which pg_ctl drops); MongoDB's shutdown command, as `mongod --shutdown` is Linux-only.
+which pg_ctl drops); MongoDB's shutdown command, as `mongod --shutdown` is Linux-only; and Valkey's
+SHUTDOWN, since Windows has no SIGTERM.
 """
 
 import hashlib
@@ -500,6 +505,94 @@ def mongodb_smoke(archive, version):
     say(f"ok: MongoDB {version} starts, answers mongosh and stops cleanly with its shutdown command")
 
 
+# Valkey.
+def valkey(series):
+    version, url, sha = db.valkey_source(db.pins(), series)
+    env = {**os.environ, "MSYSTEM": "MSYS", "CHERE_INVOKING": "1", "SERIES": series, "VALKEY_SOURCE": f"{version} {url} {sha}"}
+
+    def msys2(command):
+        say(f"MSYS2: {command}")
+        return subprocess.run([r"C:\msys64\usr\bin\bash.exe", "-lc", command], cwd=ROOT, env=env).returncode
+
+    # The runtime first and alone: its update ends the shell that asked for it, so the next command says
+    # whether MSYS2 works.
+    msys2("pacman -Sy --noconfirm msys2-runtime")
+    for command in ("pacman -S --noconfirm --needed gcc make tar", "scripts/build-valkey.sh"):
+        code = msys2(command)
+        if code != 0:
+            fail(f"{command} exited {code}")
+    valkey_smoke(DIST / f"valkey-{version}-{OS_ARCH}.tar.gz", version)
+
+
+def valkey_smoke(archive, version):
+    """As scripts/db-smoke.sh does on macOS and Linux: with Devid's settings, in a folder with a space,
+    and what it held must be back after a stop."""
+    root = unpacked(archive)
+    data, log = fresh(root.parent / f"{root.name} data"), root.parent / f"{root.name}.log"
+    port = spare_port()
+    # Windows' own folders only: Git and MSYS2, whose DLLs would hide one that the archive lacks, are
+    # on the runner's PATH.
+    windows = os.environ["SystemRoot"]
+    env = {**os.environ, "PATH": rf"{windows}\System32;{windows}"}
+    server = None
+
+    def stop_with(text):
+        if server:
+            server.kill()
+        fail(f"{text}\n{tail(log)}")
+
+    def cli(*args):
+        r = run([root / "bin" / "valkey-cli.exe", "-e", "-h", "127.0.0.1", "-p", port, *args], timeout=60, env=env)
+        return r.stdout.strip() if r.returncode == 0 else f"exit {r.returncode}: {r.stdout}{r.stderr}"
+
+    def expect(want, *args):
+        got = cli(*args)
+        if got.split() != want.split():
+            stop_with(f"valkey-cli {' '.join(args)}: {got!r}, not {want!r}")
+
+    def start():
+        # It takes a path with forward slashes, as a Cygwin program does.
+        with open(log, "ab") as out:
+            p = subprocess.Popen([str(root / "bin" / "valkey-server.exe"), "--bind", "127.0.0.1", "--port", str(port), "--dir", data.as_posix(),
+                                  "--save", "300", "1", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru",
+                                  "--stop-writes-on-bgsave-error", "no", "--hz", "1"],
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+        if not until(lambda: p.poll() is not None or cli("ping") == "PONG", 60) or p.poll() is not None:
+            p.kill()
+            fail(f"valkey-server did not answer (exit code {p.poll()}):\n{tail(log)}")
+        return p
+
+    def shutdown():
+        cli("shutdown")
+        try:
+            server.wait(60)
+        except subprocess.TimeoutExpired:
+            stop_with("SHUTDOWN did not stop valkey-server")
+        if server.returncode != 0:
+            fail(f"valkey-server stopped with {server.returncode}:\n{tail(log)}")
+
+    r = run([root / "bin" / "valkey-server.exe", "--version"], timeout=60, env=env)
+    if f"v={version} " not in r.stdout:
+        fail(f"valkey-server --version exited {r.returncode}: {r.stdout}{r.stderr}")
+    server = start()
+    expect("OK", "set", "smoke:before", "ok", "EX", "3600")
+    expect("2", "rpush", "smoke:queue", "1", "2")
+    expect("2", "eval", "return redis.call('llen', KEYS[1])", "1", "smoke:queue")  # Laravel's queue is Lua scripts
+    # A save in the background is a second process, which Windows has no fork() for: the runtime imitates it.
+    expect("Background saving started", "bgsave")
+    if not until(lambda: "rdb_bgsave_in_progress:0" in cli("info", "persistence"), 60):
+        stop_with("the save did not end")
+    if "rdb_last_bgsave_status:ok" not in cli("info", "persistence") or not (data / "dump.rdb").exists():
+        stop_with("the save failed")
+    expect("OK", "set", "smoke:after", "ok")
+    shutdown()
+    server = start()
+    expect("ok ok", "mget", "smoke:before", "smoke:after")
+    expect("2", "llen", "smoke:queue")
+    shutdown()
+    say(f"ok: Valkey {version} starts, runs a Lua script, saves in the background and stops with its data saved")
+
+
 def matrix():
     p = db.pins()
     jobs = [{"engine": "mysql", "series": s} for s in p["mysql"]]
@@ -507,6 +600,7 @@ def matrix():
     jobs += [{"engine": "postgresql", "series": s} for s in p["postgresql"]]
     jobs += [{"engine": "mongodb", "series": s} for s in p["mongodb"]]
     jobs.append({"engine": "mongosh", "series": ""})
+    jobs += [{"engine": "valkey", "series": s} for s in p["valkey"]]
     out = json.dumps({"include": jobs})
     print(out)
     if os.environ.get("GITHUB_OUTPUT"):
@@ -520,8 +614,8 @@ def main():
         matrix()
     elif args == ["mongosh"]:
         mongosh_archive()
-    elif len(args) == 2 and args[0] in ("mysql", "mariadb", "postgresql", "mongodb"):
-        {"mysql": mysql, "mariadb": mariadb, "postgresql": postgresql, "mongodb": mongodb}[args[0]](args[1])
+    elif len(args) == 2 and args[0] in ("mysql", "mariadb", "postgresql", "mongodb", "valkey"):
+        {"mysql": mysql, "mariadb": mariadb, "postgresql": postgresql, "mongodb": mongodb, "valkey": valkey}[args[0]](args[1])
     else:
         sys.exit(__doc__)
 
